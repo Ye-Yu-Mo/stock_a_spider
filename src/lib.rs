@@ -1,0 +1,9 @@
+//! `stock_a_spider` —— A 股实时行情 spider。
+//!
+//! 数据源策略（已确认）：主源腾讯 `qt.gtimg.cn`（GBK），failover 新浪
+//! `hq.sinajs.cn`（GBK，需 Referer），第三路兜底东财 push2 单只 JSON。
+//!
+//! 行情源抽象隔离在 [`source`] 模块：换源只换实现，fallback 链在批量层面切换。
+//! 完整设计见同目录 [`PLAN.md`](./PLAN.md)。
+
+pub mod source;

@@ -1,0 +1,14 @@
+[package]
+name = "stock_a_spider"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A 股实时行情 spider：腾讯主源 + 新浪/东财 failover，落库 psql + market_protocol 推送"
+license = "MIT"
+repository = "https://github.com/Ye-Yu-Mo/stock_a_spider"
+keywords = ["trading", "market-data", "spider", "a-share", "realtime"]
+categories = ["finance"]
+
+[dependencies]
+market_protocol = "0.1"
+thiserror = "2"
