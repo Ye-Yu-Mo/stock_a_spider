@@ -18,23 +18,39 @@
 //! - 源顺序可能配置化，`Box<dyn>` 天然支持；
 //! - 换源只换实现、不换消费方。
 //!
-//! fallback 链语义（M2）：只有 **transport/parse 错误** 才切换源；
-//! 业务级空数据不算错误（源活着但没这只股票）。每个 cycle 记录实际使用的源。
+//! fallback 链语义（M2）：任何 `SourceError` 变体都会切换源；
+//! `Ok`（含空/部分数据）不切换。每个 cycle 记录实际使用的源。
 //!
 //! `QuoteSource` 定义为**批量**接口，东财实现内部按单只循环请求——
 //! fallback 在批量层面切换，不在单只混搭。
 //!
 //! 本模块的 [`QuoteSource`] 保持对象安全：`fetch_quotes` 返回 boxed future，
 //! 因此 fallback 链可直接构造为 `Vec<Box<dyn QuoteSource>>`。
+//!
+//! # 共享解析工具
+//!
+//! 腾讯/新浪/东财共用的 GBK 解码、数值容错、引号载荷提取和东八区时间换算
+//! 收敛在本模块，避免三份实现各写各的解析。
 
+pub mod eastmoney;
+pub mod fallback;
+pub mod sina;
 pub mod tencent;
 
+pub use eastmoney::EastmoneySource;
+pub use fallback::{FallbackChain, SourceHealth};
+pub use sina::SinaSource;
 pub use tencent::TencentSource;
 
+use chrono::{FixedOffset, NaiveDate, TimeZone};
+use encoding_rs::GBK;
 use market_protocol::Symbol;
 use market_protocol::types::Quote;
 use std::future::Future;
 use std::pin::Pin;
+
+/// A 股行情源固定使用东八区。
+const CN_TZ_OFFSET_SECS: i32 = 8 * 3600;
 
 /// 行情源错误。
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -53,16 +69,79 @@ pub enum SourceError {
 ///
 /// 返回 boxed future 以保持对象安全，使 fallback 链可用 `Box<dyn QuoteSource>`。
 pub trait QuoteSource: Send + Sync {
+    /// 源标识，用于健康观测。
+    fn name(&self) -> &'static str;
+
     fn fetch_quotes(
         &self,
         symbols: &[Symbol],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Quote>, SourceError>> + Send>>;
 }
 
+/// GBK 解码。非法字节按 `U+FFFD` 替换，不中断整条响应解析。
+pub(crate) fn decode_gbk(bytes: &[u8]) -> String {
+    let (text, _, _) = GBK.decode(bytes);
+    text.into_owned()
+}
+
+/// 数值字段容错解析：空串 / `-` 按 0 处理（与 ex_monitor 语义一致）。
+pub(crate) fn parse_f64(s: &str, field: &str) -> Result<f64, SourceError> {
+    let s = s.trim();
+    if s.is_empty() || s == "-" {
+        return Ok(0.0);
+    }
+    s.parse::<f64>()
+        .map_err(|_| SourceError::Parse(format!("字段 {field} 数值非法: {s}")))
+}
+
+/// 取 `xxx="..."` 引号内载荷。腾讯 `v_` 与新浪 `hq_str_` 通用。
+pub(crate) fn quoted_payload(line: &str) -> Result<&str, SourceError> {
+    let start = line
+        .find('"')
+        .ok_or_else(|| SourceError::Parse("缺少开头引号".into()))?
+        + 1;
+    let rest = &line[start..];
+    let close_rel = rest
+        .find('"')
+        .ok_or_else(|| SourceError::Parse("缺少结尾引号".into()))?;
+    Ok(&rest[..close_rel])
+}
+
+/// 东八区日期时间 → epoch 毫秒。
+pub(crate) fn cn_datetime_to_epoch_ms(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> Result<i64, SourceError> {
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return Err(SourceError::Parse(format!(
+            "非法日期时间: {year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
+        )));
+    }
+
+    let date = NaiveDate::from_ymd_opt(year, month, day)
+        .and_then(|d| d.and_hms_opt(hour, minute, second))
+        .ok_or_else(|| {
+            SourceError::Parse(format!("非法日期时间: {year:04}-{month:02}-{day:02}"))
+        })?;
+    let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");
+    tz.from_local_datetime(&date)
+        .single()
+        .map(|dt| dt.timestamp_millis())
+        .ok_or_else(|| SourceError::Parse(format!("无法转换东八区时间: {date}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::SourceError;
     use market_protocol::types::Quote;
 
     /// 最小可故障 mock：M2 fallback 测试会注入这类实现。
@@ -72,6 +151,10 @@ mod tests {
     }
 
     impl QuoteSource for MockQuoteSource {
+        fn name(&self) -> &'static str {
+            "mock"
+        }
+
         fn fetch_quotes(
             &self,
             _symbols: &[Symbol],
@@ -105,6 +188,7 @@ mod tests {
             }),
         ];
 
+        assert_eq!(chain[0].name(), "mock");
         let quotes = chain[0].fetch_quotes(&[]).await.expect("mock ok");
         assert_eq!(quotes, vec![quote]);
 

@@ -12,9 +12,10 @@
 //! 精确一致（`amount = 428272326`），这里优先使用下标 57；旧格式或字段不足时
 //! 回退到下标 37。
 
-use super::{QuoteSource, SourceError};
-use chrono::{FixedOffset, NaiveDate, TimeZone, Utc};
-use encoding_rs::GBK;
+use super::{
+    QuoteSource, SourceError, cn_datetime_to_epoch_ms, decode_gbk, parse_f64, quoted_payload,
+};
+use chrono::{FixedOffset, TimeZone, Utc};
 use market_protocol::Symbol;
 use market_protocol::types::Quote;
 use reqwest::Client;
@@ -89,6 +90,10 @@ impl TencentSource {
 }
 
 impl QuoteSource for TencentSource {
+    fn name(&self) -> &'static str {
+        "tencent"
+    }
+
     fn fetch_quotes(
         &self,
         symbols: &[Symbol],
@@ -113,12 +118,6 @@ fn tencent_code(code: &str) -> String {
     } else {
         format!("sz{code}")
     }
-}
-
-/// GBK 解码。非法字节按 `U+FFFD` 替换，不中断整条响应解析。
-fn decode_gbk(bytes: &[u8]) -> String {
-    let (text, _, _) = GBK.decode(bytes);
-    text.into_owned()
 }
 
 /// 解析腾讯批量响应正文。
@@ -156,15 +155,7 @@ fn parse_tencent_line(line: &str, day_start_epoch_ms: i64) -> Result<(String, Qu
         return Err(SourceError::Parse(format!("非 v_ 行: {line:?}")));
     }
 
-    let open = line
-        .find('"')
-        .ok_or_else(|| SourceError::Parse("缺少开头引号".into()))?
-        + 1;
-    let rest = &line[open..];
-    let close_rel = rest
-        .find('"')
-        .ok_or_else(|| SourceError::Parse("缺少结尾引号".into()))?;
-    let payload = &rest[..close_rel];
+    let payload = quoted_payload(line)?;
 
     let fields: Vec<&str> = payload.split('~').collect();
     if fields.len() < MIN_TENCENT_FIELDS {
@@ -206,15 +197,6 @@ fn parse_tencent_line(line: &str, day_start_epoch_ms: i64) -> Result<(String, Qu
     Ok((code, quote))
 }
 
-fn parse_f64(s: &str, field: &str) -> Result<f64, SourceError> {
-    let s = s.trim();
-    if s.is_empty() || s == "-" {
-        return Ok(0.0);
-    }
-    s.parse::<f64>()
-        .map_err(|_| SourceError::Parse(format!("字段 {field} 数值非法: {s}")))
-}
-
 /// 解析腾讯时间字段。
 ///
 /// 真实格式 `YYYYMMDDHHMMSS`（东八区）直接换算；兼容 `HH:MM:SS` 和 `HHMMSS`，
@@ -230,15 +212,14 @@ fn parse_tencent_time(raw: &str, day_start_epoch_ms: i64) -> Result<i64, SourceE
         let minute = parse_component(&raw[10..12], "时间分钟")?;
         let second = parse_component(&raw[12..14], "时间秒")?;
 
-        let date = NaiveDate::from_ymd_opt(year, month as u32, day as u32)
-            .and_then(|d| d.and_hms_opt(hour as u32, minute as u32, second as u32))
-            .ok_or_else(|| SourceError::Parse(format!("非法腾讯日期时间: {raw}")))?;
-        let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");
-        return tz
-            .from_local_datetime(&date)
-            .single()
-            .map(|dt| dt.timestamp_millis())
-            .ok_or_else(|| SourceError::Parse(format!("无法解析腾讯日期时间: {raw}")));
+        return cn_datetime_to_epoch_ms(
+            year,
+            month as u32,
+            day as u32,
+            hour as u32,
+            minute as u32,
+            second as u32,
+        );
     }
 
     let (hour, minute, second) = if raw.len() == 8

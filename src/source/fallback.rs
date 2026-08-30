@@ -1,0 +1,303 @@
+//! 顺序 failover 链 + 源健康观测。
+//!
+//! 规则：按序尝试每个源，任何 `SourceError` 都切换；`Ok`（含空/部分数据）
+//! 不切换。每个 cycle 用原子计数记录每源成功/失败，并用 tracing 落日志。
+//!
+//! 预定义 M3 Prometheus 暴露契约（本阶段不引 `prometheus` crate）：
+//! `spider_source_cycles_total{source, result="ok"|"error"}`、
+//! `spider_fallback_switches_total`。
+
+use super::{QuoteSource, SourceError};
+use market_protocol::Symbol;
+use market_protocol::types::Quote;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// 单个源的健康计数。
+#[derive(Debug, Default)]
+struct SourceStats {
+    ok_cycles: AtomicU64,
+    err_cycles: AtomicU64,
+    last_error: Mutex<Option<String>>,
+}
+
+/// 源健康观测：按源名归档成功/失败次数与最近错误。
+#[derive(Debug, Default)]
+pub struct SourceHealth {
+    stats: Mutex<HashMap<String, Arc<SourceStats>>>,
+}
+
+impl SourceHealth {
+    fn stats_for(&self, source: &str) -> Arc<SourceStats> {
+        let mut stats = self.stats.lock().expect("source health lock poisoned");
+        stats
+            .entry(source.to_string())
+            .or_insert_with(|| Arc::new(SourceStats::default()))
+            .clone()
+    }
+
+    /// 指定源的成功 cycle 数。
+    pub fn ok_cycles(&self, source: &str) -> u64 {
+        self.stats_for(source).ok_cycles.load(Ordering::Relaxed)
+    }
+
+    /// 指定源的失败 cycle 数。
+    pub fn err_cycles(&self, source: &str) -> u64 {
+        self.stats_for(source).err_cycles.load(Ordering::Relaxed)
+    }
+
+    /// 指定源的最近一次错误信息。
+    pub fn last_error(&self, source: &str) -> Option<String> {
+        self.stats_for(source)
+            .last_error
+            .lock()
+            .expect("source health error lock poisoned")
+            .clone()
+    }
+
+    fn record_ok(&self, source: &str) {
+        let stats = self.stats_for(source);
+        stats.ok_cycles.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_err(&self, source: &str, error: &SourceError) {
+        let stats = self.stats_for(source);
+        stats.err_cycles.fetch_add(1, Ordering::Relaxed);
+        *stats
+            .last_error
+            .lock()
+            .expect("source health error lock poisoned") = Some(error.to_string());
+    }
+}
+
+/// 顺序 failover 链。
+pub struct FallbackChain {
+    sources: Vec<Box<dyn QuoteSource>>,
+    health: Arc<SourceHealth>,
+}
+
+impl FallbackChain {
+    /// 创建带独立健康计数的链。
+    pub fn new(sources: Vec<Box<dyn QuoteSource>>) -> Self {
+        Self::with_health(sources, Arc::new(SourceHealth::default()))
+    }
+
+    /// 创建链并注入共享健康计数（便于测试/观测复用）。
+    pub fn with_health(sources: Vec<Box<dyn QuoteSource>>, health: Arc<SourceHealth>) -> Self {
+        Self { sources, health }
+    }
+
+    /// 返回健康观测句柄。
+    pub fn health(&self) -> Arc<SourceHealth> {
+        Arc::clone(&self.health)
+    }
+
+    /// 按序拉取：成功立即返回；任何错误切换到下一源；全失败返回最后一个错误。
+    pub async fn fetch_quotes(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
+        let mut last_err = None;
+
+        for source in &self.sources {
+            let name = source.name();
+            match source.fetch_quotes(symbols).await {
+                Ok(quotes) => {
+                    self.health.record_ok(name);
+                    tracing::info!(
+                        source = name,
+                        result = "ok",
+                        quotes = quotes.len(),
+                        "行情源拉取成功"
+                    );
+                    return Ok(quotes);
+                }
+                Err(err) => {
+                    self.health.record_err(name, &err);
+                    tracing::warn!(
+                        source = name,
+                        result = "error",
+                        error = %err,
+                        "行情源拉取失败，切换到下一源"
+                    );
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            SourceError::Unavailable("fallback 链为空，没有任何可用行情源".into())
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::TencentSource;
+    use market_protocol::types::Quote;
+    use market_protocol::{Market, Symbol};
+    use std::future::Future;
+    use std::pin::Pin;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[derive(Clone)]
+    struct MockSource {
+        name: &'static str,
+        result: Result<Vec<Quote>, SourceError>,
+    }
+
+    impl QuoteSource for MockSource {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn fetch_quotes(
+            &self,
+            _symbols: &[Symbol],
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Quote>, SourceError>> + Send>> {
+            let result = self.result.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    fn quote() -> Quote {
+        Quote {
+            ts: 1_787_904_896_000,
+            price: 3.208,
+            open: 3.211,
+            high: 3.245,
+            low: 3.204,
+            pre_close: 3.220,
+            volume: 132_886_000.0,
+            amount: 428_272_326.0,
+            in_vol: Some(69_090_700.0),
+            out_vol: Some(63_795_300.0),
+        }
+    }
+
+    fn a_symbol() -> Symbol {
+        Symbol::new(Market::A, "560010")
+    }
+
+    #[tokio::test]
+    async fn switches_on_error_and_returns_second_ok() {
+        let chain = FallbackChain::new(vec![
+            Box::new(MockSource {
+                name: "tencent",
+                result: Err(SourceError::Transport("mock down".into())),
+            }),
+            Box::new(MockSource {
+                name: "sina",
+                result: Ok(vec![quote()]),
+            }),
+            Box::new(MockSource {
+                name: "eastmoney",
+                result: Err(SourceError::Parse("should not be reached".into())),
+            }),
+        ]);
+
+        let quotes = chain.fetch_quotes(&[a_symbol()]).await.unwrap();
+        assert_eq!(quotes, vec![quote()]);
+
+        let health = chain.health();
+        assert_eq!(health.err_cycles("tencent"), 1);
+        assert_eq!(health.ok_cycles("sina"), 1);
+        assert_eq!(health.err_cycles("eastmoney"), 0);
+        assert!(health.last_error("tencent").is_some());
+    }
+
+    #[tokio::test]
+    async fn switches_from_real_tencent_wiremock_500_to_sina_mock() {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/q=sh560010"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&mock)
+            .await;
+
+        let chain = FallbackChain::new(vec![
+            Box::new(TencentSource::new(mock.uri())),
+            Box::new(MockSource {
+                name: "sina",
+                result: Ok(vec![quote()]),
+            }),
+        ]);
+
+        let quotes = chain.fetch_quotes(&[a_symbol()]).await.unwrap();
+        assert_eq!(quotes, vec![quote()]);
+
+        let health = chain.health();
+        assert_eq!(health.err_cycles("tencent"), 1);
+        assert_eq!(health.ok_cycles("sina"), 1);
+    }
+
+    #[tokio::test]
+    async fn first_source_ok_empty_does_not_switch() {
+        let chain = FallbackChain::new(vec![
+            Box::new(MockSource {
+                name: "tencent",
+                result: Ok(vec![]),
+            }),
+            Box::new(MockSource {
+                name: "sina",
+                result: Ok(vec![quote()]),
+            }),
+        ]);
+
+        let quotes = chain.fetch_quotes(&[a_symbol()]).await.unwrap();
+        assert!(quotes.is_empty());
+
+        let health = chain.health();
+        assert_eq!(health.ok_cycles("tencent"), 1);
+        assert_eq!(health.ok_cycles("sina"), 0);
+    }
+
+    #[tokio::test]
+    async fn all_errors_returns_last_error() {
+        let chain = FallbackChain::new(vec![
+            Box::new(MockSource {
+                name: "tencent",
+                result: Err(SourceError::Transport("first".into())),
+            }),
+            Box::new(MockSource {
+                name: "sina",
+                result: Err(SourceError::Parse("second".into())),
+            }),
+        ]);
+
+        let err = chain
+            .fetch_quotes(&[a_symbol()])
+            .await
+            .expect_err("all err");
+        assert!(matches!(err, SourceError::Parse(_)));
+
+        let health = chain.health();
+        assert_eq!(health.err_cycles("tencent"), 1);
+        assert_eq!(health.err_cycles("sina"), 1);
+    }
+
+    #[tokio::test]
+    async fn health_counts_accumulate_across_cycles() {
+        let health = Arc::new(SourceHealth::default());
+        let chain = FallbackChain::with_health(
+            vec![Box::new(MockSource {
+                name: "tencent",
+                result: Ok(vec![quote()]),
+            })],
+            Arc::clone(&health),
+        );
+
+        chain.fetch_quotes(&[a_symbol()]).await.unwrap();
+        chain.fetch_quotes(&[a_symbol()]).await.unwrap();
+
+        assert_eq!(health.ok_cycles("tencent"), 2);
+        assert_eq!(health.err_cycles("tencent"), 0);
+    }
+
+    #[tokio::test]
+    async fn empty_chain_returns_unavailable() {
+        let chain = FallbackChain::new(Vec::new());
+        let err = chain.fetch_quotes(&[a_symbol()]).await.expect_err("empty");
+        assert!(matches!(err, SourceError::Unavailable(_)));
+    }
+}
