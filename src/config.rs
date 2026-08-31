@@ -1,0 +1,235 @@
+//! M3 配置：`config.toml` + 环境变量覆盖。
+//!
+//! 沿用 ex_monitor 的 `toml` + 环境变量覆盖模式，不发明新格式。
+//! 所有字段都有缺省值，`config.toml.example` 是完整可参考样例。
+
+use chrono::{NaiveDate, NaiveTime};
+use market_protocol::Symbol;
+use market_protocol::types::Period;
+use serde::Deserialize;
+use std::env;
+
+/// 配置加载错误。
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("配置文件读取失败: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("配置文件解析失败: {0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("环境变量解析失败: {0}")]
+    Env(String),
+}
+
+/// 交易时段。默认 A 股：09:30-11:30、13:00-15:00（东八区）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TradingHours {
+    pub morning_open: NaiveTime,
+    pub morning_close: NaiveTime,
+    pub afternoon_open: NaiveTime,
+    pub afternoon_close: NaiveTime,
+}
+
+impl Default for TradingHours {
+    fn default() -> Self {
+        Self {
+            morning_open: NaiveTime::from_hms_opt(9, 30, 0).expect("09:30"),
+            morning_close: NaiveTime::from_hms_opt(11, 30, 0).expect("11:30"),
+            afternoon_open: NaiveTime::from_hms_opt(13, 0, 0).expect("13:00"),
+            afternoon_close: NaiveTime::from_hms_opt(15, 0, 0).expect("15:00"),
+        }
+    }
+}
+
+/// psql 连接配置。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PsqlConfig {
+    pub dsn: String,
+}
+
+impl Default for PsqlConfig {
+    fn default() -> Self {
+        Self {
+            dsn: "postgres://postgres:postgres@localhost:5432/stock_a_spider".into(),
+        }
+    }
+}
+
+/// WS 重连退避配置。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReconnectBackoff {
+    pub initial_secs: u64,
+    pub max_secs: u64,
+    pub factor: f64,
+}
+
+impl Default for ReconnectBackoff {
+    fn default() -> Self {
+        Self {
+            initial_secs: 1,
+            max_secs: 60,
+            factor: 2.0,
+        }
+    }
+}
+
+/// 推送配置。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PushConfig {
+    pub ws_url: String,
+    pub reconnect_backoff: ReconnectBackoff,
+}
+
+impl Default for PushConfig {
+    fn default() -> Self {
+        Self {
+            ws_url: "ws://127.0.0.1:8080/ws".into(),
+            reconnect_backoff: ReconnectBackoff::default(),
+        }
+    }
+}
+
+/// 顶层配置。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub watchlist: Vec<Symbol>,
+    pub tencent_base_url: String,
+    pub sina_base_url: String,
+    pub eastmoney_base_url: String,
+    /// 轮询间隔，单位秒，默认 1。
+    pub poll_interval_secs: u64,
+    /// 聚合周期，默认 1m/5m/1d。
+    pub periods: Vec<Period>,
+    pub psql: PsqlConfig,
+    pub push: PushConfig,
+    pub trading_hours: TradingHours,
+    pub holidays: Vec<NaiveDate>,
+    pub keep_ticks_days: u32,
+    pub keep_klines_days: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            watchlist: Vec::new(),
+            tencent_base_url: "https://qt.gtimg.cn".into(),
+            sina_base_url: "https://hq.sinajs.cn".into(),
+            eastmoney_base_url: "https://push2.eastmoney.com".into(),
+            poll_interval_secs: 1,
+            periods: vec![Period::M1, Period::M5, Period::D1],
+            psql: PsqlConfig::default(),
+            push: PushConfig::default(),
+            trading_hours: TradingHours::default(),
+            holidays: Vec::new(),
+            keep_ticks_days: 30,
+            keep_klines_days: 365,
+        }
+    }
+}
+
+impl Config {
+    /// 从 `config.toml` 加载；文件不存在时用缺省值。
+    /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_WS_URL`、`SPIDER_POLL_INTERVAL_SECS`
+    /// 优先于配置文件。
+    pub fn load() -> Result<Self, ConfigError> {
+        let path = env::var("SPIDER_CONFIG").unwrap_or_else(|_| "config.toml".into());
+        Self::load_from_path(&path)
+    }
+
+    /// 从指定路径加载，主要供测试注入。
+    pub fn load_from_path(path: &str) -> Result<Self, ConfigError> {
+        let mut config = match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(err) => return Err(err.into()),
+        };
+        config.apply_env()?;
+        Ok(config)
+    }
+
+    fn apply_env(&mut self) -> Result<(), ConfigError> {
+        if let Ok(v) = env::var("SPIDER_PSQL_DSN") {
+            self.psql.dsn = v;
+        }
+        if let Ok(v) = env::var("SPIDER_WS_URL") {
+            self.push.ws_url = v;
+        }
+        if let Ok(v) = env::var("SPIDER_POLL_INTERVAL_SECS") {
+            self.poll_interval_secs = v
+                .parse()
+                .map_err(|e| ConfigError::Env(format!("SPIDER_POLL_INTERVAL_SECS 非法: {e}")))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn defaults_are_sane() {
+        let cfg = Config::default();
+        assert_eq!(cfg.poll_interval_secs, 1);
+        assert_eq!(cfg.periods, vec![Period::M1, Period::M5, Period::D1]);
+        assert_eq!(cfg.keep_ticks_days, 30);
+        assert_eq!(cfg.keep_klines_days, 365);
+        assert!(cfg.holidays.is_empty());
+        assert!(cfg.watchlist.is_empty());
+    }
+
+    #[test]
+    fn parses_toml_with_periods_and_holidays() {
+        let dir = std::env::temp_dir().join(format!("spider_cfg_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            r#"
+watchlist = [
+  { market = "A", code = "560010" },
+]
+
+poll_interval_secs = 2
+periods = ["1m", "5m"]
+holidays = ["2026-10-01"]
+
+[psql]
+dsn = "postgres://u:p@localhost/db"
+
+[push]
+ws_url = "ws://127.0.0.1:9000/ws"
+reconnect_backoff = { initial_secs = 2, max_secs = 30, factor = 3.0 }
+
+[trading_hours]
+morning_open = "09:00:00"
+morning_close = "11:30:00"
+afternoon_open = "13:00:00"
+afternoon_close = "15:00:00"
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load_from_path(path.to_str().unwrap()).unwrap();
+
+        assert_eq!(
+            cfg.watchlist,
+            vec![Symbol::new(market_protocol::Market::A, "560010")]
+        );
+        assert_eq!(cfg.poll_interval_secs, 2);
+        assert_eq!(cfg.periods, vec![Period::M1, Period::M5]);
+        assert_eq!(cfg.psql.dsn, "postgres://u:p@localhost/db");
+        assert_eq!(cfg.push.ws_url, "ws://127.0.0.1:9000/ws");
+        assert_eq!(cfg.push.reconnect_backoff.initial_secs, 2);
+        assert_eq!(
+            cfg.holidays,
+            vec![NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

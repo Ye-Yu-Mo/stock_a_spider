@@ -1,0 +1,22 @@
+# M3 本地 psql 依赖：固定 postgres:16-alpine，持久化 volume + 端口映射。
+# 使用：docker compose -f deploy/docker-compose.yml up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: stock_a_spider_pg
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: stock_a_spider
+    ports:
+      - "5432:5432"
+    volumes:
+      - stock_a_spider_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d stock_a_spider"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  stock_a_spider_pgdata:

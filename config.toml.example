@@ -1,0 +1,33 @@
+# stock_a_spider M3 配置样例。
+# 复制为 config.toml 后按需修改；环境变量可覆盖 SPIDER_PSQL_DSN / SPIDER_WS_URL / SPIDER_POLL_INTERVAL_SECS。
+
+watchlist = [
+  { market = "A", code = "560010" },
+  { market = "A", code = "000001" },
+]
+
+tencent_base_url = "https://qt.gtimg.cn"
+sina_base_url = "https://hq.sinajs.cn"
+eastmoney_base_url = "https://push2.eastmoney.com"
+
+poll_interval_secs = 1
+periods = ["1m", "5m", "1d"]
+
+# A 股节假日（东八区日期），M4 可替换为真实交易日历。
+holidays = []
+
+keep_ticks_days = 30
+keep_klines_days = 365
+
+[psql]
+dsn = "postgres://postgres:postgres@localhost:5432/stock_a_spider"
+
+[push]
+ws_url = "ws://127.0.0.1:8080/ws"
+reconnect_backoff = { initial_secs = 1, max_secs = 60, factor = 2.0 }
+
+[trading_hours]
+morning_open = "09:30:00"
+morning_close = "11:30:00"
+afternoon_open = "13:00:00"
+afternoon_close = "15:00:00"

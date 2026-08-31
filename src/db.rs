@@ -1,0 +1,395 @@
+//! psql 持久化：schema 迁移 + 幂等写入 + 保留策略。
+//!
+//! 落库是行情管道的真理来源；`ticks` 表注释明确为“轮询样本序列，非逐笔”。
+
+use market_protocol::types::{Kline, Period, Quote, Tick};
+use market_protocol::{Market, Symbol};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Row};
+use std::path::Path;
+
+/// 数据库封装。
+#[derive(Debug, Clone)]
+pub struct Db {
+    pool: PgPool,
+}
+
+/// 保留清理结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetentionStats {
+    pub ticks_deleted: u64,
+    pub klines_deleted: u64,
+}
+
+/// 从 `klines` 表读出的一行，保留原始字符串字段便于还原协议类型。
+#[derive(Debug, Clone)]
+pub struct KlineRecord {
+    pub market: String,
+    pub code: String,
+    pub period: String,
+    pub ts: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub amount: f64,
+    pub turnover: Option<f64>,
+    pub pre_close: Option<f64>,
+}
+
+impl KlineRecord {
+    pub fn into_parts(self) -> Result<(Symbol, Period, Kline), String> {
+        let symbol = Symbol::new(market_from_str(&self.market)?, self.code);
+        let period = period_from_str(&self.period)?;
+        let kline = Kline {
+            ts: self.ts,
+            period,
+            open: self.open,
+            high: self.high,
+            low: self.low,
+            close: self.close,
+            volume: self.volume,
+            amount: self.amount,
+            turnover: self.turnover,
+            pre_close: self.pre_close,
+        };
+        Ok((symbol, period, kline))
+    }
+}
+
+impl Db {
+    /// 创建连接池。
+    pub async fn connect(dsn: &str) -> Result<Self, sqlx::Error> {
+        let pool = PgPoolOptions::new().max_connections(5).connect(dsn).await?;
+        Ok(Self { pool })
+    }
+
+    /// 返回底层连接池，便于需要事务/自定义查询的调用方。
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// 执行嵌入的迁移脚本；sqlx 迁移表保证重复执行无副作用。
+    pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
+        let migrations_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations"));
+        let migrator = sqlx::migrate::Migrator::new(migrations_dir).await?;
+        migrator.run(&self.pool).await
+    }
+
+    /// 启动时 upsert 整个 watchlist。
+    pub async fn upsert_symbols(&self, symbols: &[Symbol]) -> Result<(), sqlx::Error> {
+        for symbol in symbols {
+            self.upsert_symbol(symbol).await?;
+        }
+        Ok(())
+    }
+
+    /// upsert 单个标的。
+    pub async fn upsert_symbol(&self, symbol: &Symbol) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO symbols (market, code) VALUES ($1, $2) \
+             ON CONFLICT (market, code) DO UPDATE SET updated_at = now()",
+        )
+        .bind(market_to_str(symbol.market))
+        .bind(&symbol.code)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 幂等写入 tick：同一样本重复落库行数不变。
+    pub async fn insert_tick(&self, symbol: &Symbol, tick: &Tick) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO ticks (market, code, ts, serial, price, volume) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (market, code, ts, serial) DO NOTHING",
+        )
+        .bind(market_to_str(symbol.market))
+        .bind(&symbol.code)
+        .bind(tick.ts)
+        .bind(tick.serial)
+        .bind(tick.price)
+        .bind(tick.volume)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 最新快照覆盖写入：`quotes` 每标的单行。
+    pub async fn upsert_quote(&self, symbol: &Symbol, quote: &Quote) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO quotes \
+               (market, code, ts, price, open, high, low, pre_close, volume, amount, in_vol, out_vol) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             ON CONFLICT (market, code) DO UPDATE SET \
+               ts = EXCLUDED.ts, \
+               price = EXCLUDED.price, \
+               open = EXCLUDED.open, \
+               high = EXCLUDED.high, \
+               low = EXCLUDED.low, \
+               pre_close = EXCLUDED.pre_close, \
+               volume = EXCLUDED.volume, \
+               amount = EXCLUDED.amount, \
+               in_vol = EXCLUDED.in_vol, \
+               out_vol = EXCLUDED.out_vol, \
+               updated_at = now()",
+        )
+        .bind(market_to_str(symbol.market))
+        .bind(&symbol.code)
+        .bind(quote.ts)
+        .bind(quote.price)
+        .bind(quote.open)
+        .bind(quote.high)
+        .bind(quote.low)
+        .bind(quote.pre_close)
+        .bind(quote.volume)
+        .bind(quote.amount)
+        .bind(quote.in_vol)
+        .bind(quote.out_vol)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 幂等写 kline：重复 finalize 覆盖同一 bar。
+    pub async fn upsert_kline(&self, symbol: &Symbol, kline: &Kline) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO klines \
+               (market, code, period, ts, open, high, low, close, volume, amount, turnover, pre_close) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             ON CONFLICT (market, code, period, ts) DO UPDATE SET \
+               open = EXCLUDED.open, \
+               high = EXCLUDED.high, \
+               low = EXCLUDED.low, \
+               close = EXCLUDED.close, \
+               volume = EXCLUDED.volume, \
+               amount = EXCLUDED.amount, \
+               turnover = EXCLUDED.turnover, \
+               pre_close = EXCLUDED.pre_close",
+        )
+        .bind(market_to_str(symbol.market))
+        .bind(&symbol.code)
+        .bind(period_to_str(kline.period))
+        .bind(kline.ts)
+        .bind(kline.open)
+        .bind(kline.high)
+        .bind(kline.low)
+        .bind(kline.close)
+        .bind(kline.volume)
+        .bind(kline.amount)
+        .bind(kline.turnover)
+        .bind(kline.pre_close)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// 最新一条 quote（重启时恢复 tick 累计量差分基线）。
+    pub async fn latest_quote(&self, symbol: &Symbol) -> Result<Option<Quote>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT ts, price, open, high, low, pre_close, volume, amount, in_vol, out_vol \
+             FROM quotes WHERE market = $1 AND code = $2",
+        )
+        .bind(market_to_str(symbol.market))
+        .bind(&symbol.code)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        Ok(Some(Quote {
+            ts: row.get("ts"),
+            price: row.get("price"),
+            open: row.get("open"),
+            high: row.get("high"),
+            low: row.get("low"),
+            pre_close: row.get("pre_close"),
+            volume: row.get("volume"),
+            amount: row.get("amount"),
+            in_vol: row.get("in_vol"),
+            out_vol: row.get("out_vol"),
+        }))
+    }
+
+    /// 当日 `max(serial)`，用于重启后续接；没有记录返回 0。
+    pub async fn max_serial(&self, symbol: &Symbol, day_start: i64) -> Result<i64, sqlx::Error> {
+        let max: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(serial), 0) FROM ticks \
+             WHERE market = $1 AND code = $2 AND ts >= $3 AND ts < $3 + 86400000",
+        )
+        .bind(market_to_str(symbol.market))
+        .bind(&symbol.code)
+        .bind(day_start)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(max)
+    }
+
+    /// 取某标的某周期最新一条 kline（可能已是收盘 bar，调用方自行判断是否当前 bar）。
+    pub async fn latest_kline(
+        &self,
+        symbol: &Symbol,
+        period: Period,
+    ) -> Result<Option<KlineRecord>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT market, code, period, ts, open, high, low, close, volume, amount, turnover, pre_close \
+             FROM klines \
+             WHERE market = $1 AND code = $2 AND period = $3 \
+             ORDER BY ts DESC LIMIT 1",
+        )
+        .bind(market_to_str(symbol.market))
+        .bind(&symbol.code)
+        .bind(period_to_str(period))
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        Ok(Some(KlineRecord {
+            market: row.get("market"),
+            code: row.get("code"),
+            period: row.get("period"),
+            ts: row.get("ts"),
+            open: row.get("open"),
+            high: row.get("high"),
+            low: row.get("low"),
+            close: row.get("close"),
+            volume: row.get("volume"),
+            amount: row.get("amount"),
+            turnover: row.get("turnover"),
+            pre_close: row.get("pre_close"),
+        }))
+    }
+
+    /// 启动时读取各标的/各周期的“当前未收 bar”用于 seed。
+    pub async fn load_current_klines(
+        &self,
+        symbols: &[Symbol],
+        periods: &[Period],
+        now: i64,
+    ) -> Result<Vec<(Symbol, Period, Kline)>, sqlx::Error> {
+        let mut out = Vec::new();
+        for symbol in symbols {
+            for period in periods {
+                let Some(record) = self.latest_kline(symbol, *period).await? else {
+                    continue;
+                };
+                let expected = crate::kline::bar_start_for(*period, now);
+                if record.ts != expected {
+                    continue;
+                }
+                if let Ok(parts) = record.into_parts() {
+                    out.push(parts);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 保留策略：删除窗口外的 ticks/klines。`now_ms` 供测试注入。
+    pub async fn retention(
+        &self,
+        keep_ticks_days: u32,
+        keep_klines_days: u32,
+        now_ms: i64,
+    ) -> Result<RetentionStats, sqlx::Error> {
+        let tick_cutoff = now_ms - i64::from(keep_ticks_days) * 86_400_000;
+        let kline_cutoff = now_ms - i64::from(keep_klines_days) * 86_400_000;
+
+        let ticks_deleted = sqlx::query("DELETE FROM ticks WHERE ts < $1")
+            .bind(tick_cutoff)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        let klines_deleted = sqlx::query("DELETE FROM klines WHERE ts < $1")
+            .bind(kline_cutoff)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+
+        Ok(RetentionStats {
+            ticks_deleted,
+            klines_deleted,
+        })
+    }
+}
+
+/// 市场转为表内稳定字符串。
+pub(crate) fn market_to_str(market: Market) -> &'static str {
+    match market {
+        Market::A => "A",
+        Market::Tw => "Tw",
+        Market::Crypto => "Crypto",
+    }
+}
+
+fn market_from_str(s: &str) -> Result<Market, String> {
+    match s {
+        "A" => Ok(Market::A),
+        "Tw" => Ok(Market::Tw),
+        "Crypto" => Ok(Market::Crypto),
+        other => Err(format!("未知市场: {other}")),
+    }
+}
+
+/// 周期转为表内稳定字符串（与 serde rename 一致）。
+pub(crate) fn period_to_str(period: Period) -> &'static str {
+    match period {
+        Period::M1 => "1m",
+        Period::M5 => "5m",
+        Period::M15 => "15m",
+        Period::M30 => "30m",
+        Period::M60 => "60m",
+        Period::D1 => "1d",
+        Period::W1 => "1w",
+        Period::Month1 => "1M",
+    }
+}
+
+fn period_from_str(s: &str) -> Result<Period, String> {
+    match s {
+        "1m" => Ok(Period::M1),
+        "5m" => Ok(Period::M5),
+        "15m" => Ok(Period::M15),
+        "30m" => Ok(Period::M30),
+        "60m" => Ok(Period::M60),
+        "1d" => Ok(Period::D1),
+        "1w" => Ok(Period::W1),
+        "1M" => Ok(Period::Month1),
+        other => Err(format!("未知周期: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn period_strings_match_serde_renames() {
+        for (period, text) in [
+            (Period::M1, "1m"),
+            (Period::M5, "5m"),
+            (Period::M15, "15m"),
+            (Period::M30, "30m"),
+            (Period::M60, "60m"),
+            (Period::D1, "1d"),
+            (Period::W1, "1w"),
+            (Period::Month1, "1M"),
+        ] {
+            assert_eq!(period_to_str(period), text);
+            assert_eq!(period_from_str(text).unwrap(), period);
+        }
+    }
+
+    #[test]
+    fn market_strings_round_trip() {
+        for market in [Market::A, Market::Tw, Market::Crypto] {
+            assert_eq!(market_from_str(market_to_str(market)).unwrap(), market);
+        }
+    }
+}

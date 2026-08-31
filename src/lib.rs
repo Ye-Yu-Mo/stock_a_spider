@@ -6,4 +6,10 @@
 //! 行情源抽象隔离在 [`source`] 模块：换源只换实现，fallback 链在批量层面切换。
 //! 完整设计见同目录 [`PLAN.md`](./PLAN.md)。
 
+pub mod config;
+pub mod db;
+pub mod kline;
+pub mod pipeline;
+pub mod push;
+pub mod scheduler;
 pub mod source;

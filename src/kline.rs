@@ -1,0 +1,439 @@
+//! K 线聚合器：按 `(symbol, period)` 维护当前 bar，样本流 → OHLCV。
+//!
+//! 聚合语义（M3 定案）：
+//! - `volume`/`amount` 使用累计量差分：`当前累计 - bar 起点累计`；
+//! - bar 边界按 `Period` 对齐，越界 finalize；
+//! - 收盘后样本归入当日 bar，但已 finalize 的 bar 不再改动；
+//! - 重启用 `klines` 表最新未收 bar seed，避免缺口。
+
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone};
+use market_protocol::Symbol;
+use market_protocol::types::{Kline, Period, Quote};
+use std::collections::{HashMap, HashSet};
+
+/// 东八区偏移。
+const CN_TZ_OFFSET_SECS: i32 = 8 * 3600;
+const DAY_MS: i64 = 86_400_000;
+
+/// 单个进行中的 bar。
+#[derive(Debug, Clone)]
+struct Bar {
+    symbol: Symbol,
+    period: Period,
+    ts: i64,
+    open: f64,
+    high: f64,
+    low: f64,
+    close: f64,
+    /// 已知的 bar 起点累计量；`None` 表示从 DB seed 后尚未用首个新样本校准基线。
+    start_volume: Option<f64>,
+    volume: f64,
+    start_amount: Option<f64>,
+    amount: f64,
+}
+
+impl Bar {
+    fn update(&mut self, quote: &Quote) {
+        self.high = self.high.max(quote.price);
+        self.low = self.low.min(quote.price);
+        self.close = quote.price;
+
+        match self.start_volume {
+            Some(start) => {
+                let diff = quote.volume - start;
+                if diff >= 0.0 {
+                    self.volume = diff;
+                } else {
+                    // 源累计量回退（新交易日/源重置）：以当前值为新基线，避免负量。
+                    self.start_volume = Some(quote.volume);
+                    self.volume = 0.0;
+                }
+            }
+            None => {
+                // seed 恢复时只知道已聚合 volume，不知道原始起点累计。
+                // 用首个新样本反推基线：起点累计 ≈ 当前累计 - 已聚合 volume。
+                let baseline = (quote.volume - self.volume).max(0.0);
+                self.start_volume = Some(baseline);
+                self.volume = quote.volume - baseline;
+            }
+        }
+
+        match self.start_amount {
+            Some(start) => {
+                let diff = quote.amount - start;
+                if diff >= 0.0 {
+                    self.amount = diff;
+                } else {
+                    self.start_amount = Some(quote.amount);
+                    self.amount = 0.0;
+                }
+            }
+            None => {
+                let baseline = (quote.amount - self.amount).max(0.0);
+                self.start_amount = Some(baseline);
+                self.amount = quote.amount - baseline;
+            }
+        }
+    }
+
+    fn to_kline(&self) -> Kline {
+        Kline {
+            ts: self.ts,
+            period: self.period,
+            open: self.open,
+            high: self.high,
+            low: self.low,
+            close: self.close,
+            volume: self.volume,
+            amount: self.amount,
+            turnover: None,
+            pre_close: None,
+        }
+    }
+}
+
+/// K 线聚合器。
+#[derive(Debug, Default)]
+pub struct KlineAggregator {
+    periods: Vec<Period>,
+    bars: HashMap<(Symbol, Period), Bar>,
+    closed_days: HashSet<(Symbol, i64)>,
+}
+
+impl KlineAggregator {
+    /// 新建聚合器，按配置周期聚合。
+    pub fn new(periods: Vec<Period>) -> Self {
+        let mut seen = HashSet::new();
+        let periods = periods
+            .into_iter()
+            .filter(|p| seen.insert(*p))
+            .collect::<Vec<_>>();
+        Self {
+            periods,
+            bars: HashMap::new(),
+            closed_days: HashSet::new(),
+        }
+    }
+
+    /// 当前进行中的 bar 数量（测试/观测用）。
+    pub fn active_bar_count(&self) -> usize {
+        self.bars.len()
+    }
+
+    /// 返回某标的当前所有进行中 bar 的只读快照，供 write-through 落库。
+    pub fn active_klines_for_symbol(&self, symbol: &Symbol) -> Vec<Kline> {
+        self.bars
+            .iter()
+            .filter(|((s, _), _)| s == symbol)
+            .map(|(_, bar)| bar.to_kline())
+            .collect()
+    }
+
+    /// 从已有 kline seed 当前未收 bar。
+    pub fn seed(&mut self, symbol: Symbol, period: Period, kline: Kline) {
+        if !self.periods.contains(&period) {
+            self.periods.push(period);
+        }
+        let bar = Bar {
+            symbol: symbol.clone(),
+            period,
+            ts: kline.ts,
+            open: kline.open,
+            high: kline.high,
+            low: kline.low,
+            close: kline.close,
+            start_volume: None,
+            volume: kline.volume,
+            start_amount: None,
+            amount: kline.amount,
+        };
+        self.bars.insert((symbol, period), bar);
+    }
+
+    /// 喂入一个行情快照，返回被 finalize 的 K 线。
+    ///
+    /// 同一交易日已收盘（调用过 `finalize_all`/`finalize_day`）后的样本不再改动已收 bar。
+    pub fn feed(&mut self, symbol: &Symbol, quote: &Quote) -> Vec<Kline> {
+        let day = cn_day_start(quote.ts);
+        if self.closed_days.contains(&(symbol.clone(), day)) {
+            return Vec::new();
+        }
+
+        let mut finalized = Vec::new();
+        let periods = self.periods.clone();
+        for period in periods {
+            let key = (symbol.clone(), period);
+            let bar_start = bar_start_for(period, quote.ts);
+
+            if let Some(bar) = self.bars.get(&key) {
+                if bar.ts == bar_start {
+                    self.bars
+                        .get_mut(&key)
+                        .expect("just borrowed")
+                        .update(quote);
+                } else if bar.ts < bar_start {
+                    finalized.push(bar.to_kline());
+                    self.bars.remove(&key);
+                    self.start_bar(symbol.clone(), period, quote);
+                }
+                // bar.ts > bar_start：乱序/陈旧样本，忽略。
+            } else {
+                self.start_bar(symbol.clone(), period, quote);
+            }
+        }
+        finalized
+    }
+
+    /// 收盘：finalize 指定交易日内的所有未收 bar，并标记该日已关闭。
+    pub fn finalize_day(&mut self, day_start: i64) -> Vec<Kline> {
+        self.finalize_day_with_symbols(day_start)
+            .into_iter()
+            .map(|(_, kline)| kline)
+            .collect()
+    }
+
+    /// 收盘 finalize，同时返回标的，供落库使用。
+    pub fn finalize_day_with_symbols(&mut self, day_start: i64) -> Vec<(Symbol, Kline)> {
+        let keys = self
+            .bars
+            .iter()
+            .filter(|(_, bar)| bar.ts >= day_start && bar.ts < day_start + DAY_MS)
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+
+        let mut finalized = Vec::new();
+        for key in keys {
+            if let Some(bar) = self.bars.remove(&key) {
+                self.closed_days.insert((bar.symbol.clone(), day_start));
+                finalized.push((bar.symbol.clone(), bar.to_kline()));
+            }
+        }
+        finalized
+    }
+
+    /// 关闭所有未收 bar（进程退出/测试收尾）。
+    pub fn finalize_all(&mut self) -> Vec<Kline> {
+        let bars = self.bars.drain().map(|(_, bar)| bar).collect::<Vec<_>>();
+        let mut finalized = Vec::new();
+        for bar in bars {
+            let day = cn_day_start(bar.ts);
+            self.closed_days.insert((bar.symbol.clone(), day));
+            finalized.push(bar.to_kline());
+        }
+        finalized
+    }
+
+    fn start_bar(&mut self, symbol: Symbol, period: Period, quote: &Quote) {
+        let bar = Bar {
+            symbol: symbol.clone(),
+            period,
+            ts: bar_start_for(period, quote.ts),
+            open: quote.price,
+            high: quote.price,
+            low: quote.price,
+            close: quote.price,
+            start_volume: Some(quote.volume),
+            volume: 0.0,
+            start_amount: Some(quote.amount),
+            amount: 0.0,
+        };
+        self.bars.insert((symbol, period), bar);
+    }
+}
+
+/// 东八区某 epoch ms 的当日零点。
+pub(crate) fn cn_day_start(ts: i64) -> i64 {
+    let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");
+    let dt = tz.timestamp_millis_opt(ts).unwrap();
+    let date = dt.naive_local().date();
+    let midnight = date.and_hms_opt(0, 0, 0).expect("midnight valid");
+    tz.from_local_datetime(&midnight)
+        .single()
+        .expect("midnight maps to exactly one timestamp")
+        .timestamp_millis()
+}
+
+/// bar 起点：分钟/小时按 epoch 对齐；日/周/月按东八区自然日对齐。
+pub(crate) fn bar_start_for(period: Period, ts: i64) -> i64 {
+    match period {
+        Period::M1 => ts - ts.rem_euclid(60_000),
+        Period::M5 => ts - ts.rem_euclid(300_000),
+        Period::M15 => ts - ts.rem_euclid(900_000),
+        Period::M30 => ts - ts.rem_euclid(1_800_000),
+        Period::M60 => ts - ts.rem_euclid(3_600_000),
+        Period::D1 => cn_day_start(ts),
+        Period::W1 => cn_week_start(ts),
+        Period::Month1 => cn_month_start(ts),
+    }
+}
+
+fn cn_week_start(ts: i64) -> i64 {
+    let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");
+    let dt = tz.timestamp_millis_opt(ts).unwrap();
+    let date = dt.naive_local().date();
+    let days_from_monday = i64::from(date.weekday().num_days_from_monday());
+    let monday = date - Duration::days(days_from_monday);
+    let midnight = monday.and_hms_opt(0, 0, 0).expect("midnight valid");
+    tz.from_local_datetime(&midnight)
+        .single()
+        .expect("midnight maps to exactly one timestamp")
+        .timestamp_millis()
+}
+
+fn cn_month_start(ts: i64) -> i64 {
+    let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");
+    let dt = tz.timestamp_millis_opt(ts).unwrap();
+    let date = dt.naive_local().date();
+    let first = NaiveDate::from_ymd_opt(date.year(), date.month(), 1).expect("first day valid");
+    let midnight = first.and_hms_opt(0, 0, 0).expect("midnight valid");
+    tz.from_local_datetime(&midnight)
+        .single()
+        .expect("midnight maps to exactly one timestamp")
+        .timestamp_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use market_protocol::{Market, Symbol};
+
+    fn symbol() -> Symbol {
+        Symbol::new(Market::A, "560010")
+    }
+
+    fn quote(ts: i64, price: f64, volume: f64, amount: f64) -> Quote {
+        Quote {
+            ts,
+            price,
+            open: price,
+            high: price,
+            low: price,
+            pre_close: price,
+            volume,
+            amount,
+            in_vol: None,
+            out_vol: None,
+        }
+    }
+
+    const T0: i64 = 1_787_880_600_000; // 2026-08-28 09:30:00 +08:00
+    const MIN: i64 = 60_000;
+
+    #[test]
+    fn aggregates_1m_ohlcv_and_volume_diff() {
+        let mut agg = KlineAggregator::new(vec![Period::M1]);
+        let s = symbol();
+
+        // 第一根 09:30 bar：首样本 volume=0，后续按累计量差分。
+        agg.feed(&s, &quote(T0, 10.0, 1_000.0, 10_000.0));
+        let finalized = agg.feed(&s, &quote(T0 + 20_000, 10.5, 1_500.0, 15_000.0));
+        assert!(finalized.is_empty());
+
+        // 09:31 第一样本触发 09:30 bar finalize。
+        let finalized = agg.feed(&s, &quote(T0 + MIN, 10.8, 1_800.0, 18_000.0));
+        assert_eq!(finalized.len(), 1);
+        let k = &finalized[0];
+        assert_eq!(k.ts, T0);
+        assert_eq!(k.period, Period::M1);
+        assert_eq!(k.open, 10.0);
+        assert_eq!(k.high, 10.5);
+        assert_eq!(k.low, 10.0);
+        assert_eq!(k.close, 10.5);
+        assert_eq!(k.volume, 500.0);
+        assert_eq!(k.amount, 5_000.0);
+
+        // 新 bar 当前存在。
+        assert_eq!(agg.active_bar_count(), 1);
+    }
+
+    #[test]
+    fn volume_diff_handles_first_mid_bar_and_pause() {
+        let mut agg = KlineAggregator::new(vec![Period::M5]);
+        let s = symbol();
+
+        // 第一样本在 09:31（bar 起点 09:30），volume=0。
+        agg.feed(&s, &quote(T0 + MIN, 10.0, 5_000.0, 50_000.0));
+        // 同 bar 内下一样本在 09:33，volume=1000。
+        agg.feed(&s, &quote(T0 + 3 * MIN, 10.1, 6_000.0, 60_000.0));
+        // 09:36 触发 09:30-09:35 bar finalize。
+        let finalized = agg.feed(&s, &quote(T0 + 6 * MIN, 10.2, 7_000.0, 70_000.0));
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].ts, T0);
+        assert_eq!(finalized[0].volume, 1_000.0);
+        // 新 bar 从 09:36 样本开始，volume=0。
+        assert_eq!(finalized[0].close, 10.1);
+    }
+
+    #[test]
+    fn daily_close_belongs_to_current_day_and_after_hours_does_not_reopen() {
+        let mut agg = KlineAggregator::new(vec![Period::D1]);
+        let s = symbol();
+        // 使用真实当日零点：T0 - 9*3600_000 - 30*60_000
+        let day_start = T0 - 9 * 3_600_000 - 30 * 60_000;
+        let open_ts = day_start + 9 * 3_600_000 + 30 * 60_000;
+        assert_eq!(open_ts, T0);
+
+        agg.feed(&s, &quote(open_ts, 10.0, 1_000.0, 10_000.0));
+        let finalized = agg.feed(&s, &quote(open_ts + 60_000, 11.0, 2_000.0, 20_000.0));
+        assert!(finalized.is_empty());
+
+        // 收盘 finalize。
+        let close_ts = day_start + 15 * 3_600_000;
+        agg.feed(&s, &quote(close_ts, 11.5, 3_000.0, 30_000.0));
+        let finalized = agg.finalize_day(day_start);
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].ts, day_start);
+        assert_eq!(finalized[0].close, 11.5);
+        assert_eq!(finalized[0].volume, 2_000.0);
+
+        // 收盘后样本：不产生新 bar，也不改动已收 bar。
+        let after = agg.feed(&s, &quote(close_ts + 60_000, 11.5, 3_000.0, 30_000.0));
+        assert!(after.is_empty());
+        assert_eq!(agg.active_bar_count(), 0);
+    }
+
+    #[test]
+    fn finalize_all_closes_days() {
+        let mut agg = KlineAggregator::new(vec![Period::M1, Period::D1]);
+        let s = symbol();
+        agg.feed(&s, &quote(T0, 10.0, 1_000.0, 10_000.0));
+        let finalized = agg.finalize_all();
+        assert_eq!(finalized.len(), 2);
+        assert!(
+            agg.feed(&s, &quote(T0 + 30_000, 10.0, 1_000.0, 10_000.0))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn seed_restores_bar_and_continues_volume_without_double_count() {
+        let mut agg = KlineAggregator::new(vec![Period::M1]);
+        let s = symbol();
+        // DB 中已有 09:30 bar volume=500，amount=5000。
+        agg.seed(
+            s.clone(),
+            Period::M1,
+            Kline {
+                ts: T0,
+                period: Period::M1,
+                open: 10.0,
+                high: 10.5,
+                low: 10.0,
+                close: 10.5,
+                volume: 500.0,
+                amount: 5_000.0,
+                turnover: None,
+                pre_close: None,
+            },
+        );
+        // 重启后首个样本累计量 1600：反推基线 1100，volume 保持已入库的 500。
+        agg.feed(&s, &quote(T0 + 20_000, 10.6, 1_600.0, 16_000.0));
+        // 同一 bar 内再涨 100，聚合 volume 应到 600。
+        agg.feed(&s, &quote(T0 + 40_000, 10.65, 1_700.0, 17_000.0));
+        // 下一分钟边界 finalize。
+        let finalized = agg.feed(&s, &quote(T0 + MIN, 10.7, 1_800.0, 18_000.0));
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].volume, 600.0);
+        assert_eq!(finalized[0].amount, 6_000.0);
+    }
+}
