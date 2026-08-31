@@ -16,6 +16,19 @@
 
 ---
 
+## [0.1.1] - 2026-08-31
+
+### Changed
+
+- `reqwest` 从 `native-tls` 切换到 `rustls`，消除 openssl 系统依赖（纯 Rust TLS，部署无需 openssl）
+- Linux 发布产物从 glibc（`gnu`）切换到 `musl` 静态链接，不依赖目标机器 glibc 版本，更可移植
+
+### Security
+
+- TLS 后端统一为 `rustls`（`sqlx` 原本已用 rustls，`reqwest` 对齐），移除 `native-tls`/`openssl` 依赖面
+
+---
+
 ## [0.1.0] - 2026-08-31
 
 ### Added
