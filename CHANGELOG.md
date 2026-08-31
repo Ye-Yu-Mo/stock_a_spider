@@ -1,0 +1,69 @@
+# Changelog
+
+变更记录
+
+格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)
+
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)
+
+---
+
+## 版本号说明
+
+- **主版本号（Major）**：不兼容的 API 变更或架构重构
+- **次版本号（Minor）**：向后兼容的功能新增（新模块、新接口、新数据源）
+- **修订号（Patch）**：向后兼容的问题修正、小优化、文档更新
+
+---
+
+## [0.1.0] - 2026-08-31
+
+### Added
+
+#### M1: 行情源抽象定案 + 腾讯主源
+
+- 新增 `QuoteSource` trait + `SourceError`（`Transport` / `Parse` / `RateLimited` /
+  `Unavailable`），对象安全，fallback 链可构造为 `Vec<Box<dyn QuoteSource>>`
+- 新增腾讯源 `TencentSource`：HTTP 批量拉取 → GBK 解码（`encoding_rs`）→ `~` 字段
+  解析 → `Quote` 映射；字段按列位置容错，只查字段数下限
+- 新增 560010 真实样本 fixture（`tests/fixtures/tencent_560010.gbk`），字段下标与
+  `market_protocol` fixture 逐字段精确一致
+- 新增错误路径测试：超时 / 非 200 / 乱码 / 字段数不足
+
+#### M2: failover 链（新浪 + 东财）+ 源健康观测
+
+- 新增新浪源 `SinaSource`：GBK `,` 分隔，请求强制携带
+  `Referer: https://finance.sina.com.cn`
+- 新增东财源 `EastmoneySource`：单只 JSON，内部按单只循环实现批量接口；`data:null`
+  或关键字段缺失按业务空数据返回，不算错误
+- 新增 `FallbackChain`：按序尝试，任何 `SourceError` 都切换，`Ok`（含空/部分）不切换
+- 新增 `SourceHealth` 源健康观测：每源成功/失败原子计数 + tracing 日志
+- 新增三源换算一致性测试（`tests/three_source_consistency.rs`），真实 fixture 锁定
+  OHLC/amount 精确一致、volume 按手/股精度差容错、东财外盘与腾讯一致
+
+#### M3: 实时落库 + kline 聚合 + 协议推送
+
+- 新增 psql schema（`sqlx` 迁移）：`symbols` / `ticks` / `quotes` / `klines`，幂等键，
+  可重复执行
+- 新增 `Db`：幂等写入（tick `DO NOTHING` / quote·kline `DO UPDATE`）+ 保留策略 +
+  重启状态恢复（`max(serial)` / 最新 quote / 当前未收 kline seed）
+- 新增 `KlineAggregator`：按 `Period` 累计量差分聚合，收盘边界处理，write-through
+  落库保证重启不丢未收 bar
+- 新增 `PushClient`：`market_protocol` 消息帧 → WS，断线指数退避重连，只发消息帧
+- 新增 `Pipeline`：先落库成功再推送，推送失败不阻塞落库；同一 `ts` 内
+  Quote → Tick → Kline 全序
+- 新增 `scheduler`：东八区交易时段调度，非交易时段待机 + 每日收盘 finalize + 保留清理
+- 新增 `config.toml.example` + `deploy/docker-compose.yml`（固定 `postgres:16-alpine`）
+- 新增 mock WS 集成测试（按序送达）、psql 集成测试（幂等/保留，默认 `#[ignore]`）
+
+### Changed
+
+- 无（首次发布）
+
+### Fixed
+
+- 无（首次发布）
+
+### Security
+
+- 无
