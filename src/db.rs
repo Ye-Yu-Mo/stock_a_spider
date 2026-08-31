@@ -6,7 +6,6 @@ use market_protocol::types::{Kline, Period, Quote, Tick};
 use market_protocol::{Market, Symbol};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
-use std::path::Path;
 
 /// 数据库封装。
 #[derive(Debug, Clone)]
@@ -70,11 +69,10 @@ impl Db {
         &self.pool
     }
 
-    /// 执行嵌入的迁移脚本；sqlx 迁移表保证重复执行无副作用。
+    /// 执行编译期嵌入的迁移脚本；sqlx 迁移表保证重复执行无副作用。
     pub async fn migrate(&self) -> Result<(), sqlx::migrate::MigrateError> {
-        let migrations_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations"));
-        let migrator = sqlx::migrate::Migrator::new(migrations_dir).await?;
-        migrator.run(&self.pool).await
+        static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+        MIGRATOR.run(&self.pool).await
     }
 
     /// 启动时 upsert 整个 watchlist。

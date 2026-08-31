@@ -16,6 +16,16 @@
 
 ---
 
+## [0.1.2] - 2026-08-31
+
+### Fixed
+
+- 修复迁移脚本运行时读文件导致部署后 `NotFound`：`migrate()` 从运行时
+  `CARGO_MANIFEST_DIR/migrations` 改回 `sqlx::migrate!()` 编译期嵌入，二进制自包含，
+  部署无需 migrations 目录
+
+---
+
 ## [0.1.1] - 2026-08-31
 
 ### Changed
