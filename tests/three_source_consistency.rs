@@ -7,8 +7,8 @@
 
 use encoding_rs::GBK;
 use stock_a_spider::source::eastmoney::parse_eastmoney;
-use stock_a_spider::source::sina::parse_sina;
-use stock_a_spider::source::tencent::parse_tencent;
+use stock_a_spider::source::sina::{parse_sina, parse_sina_with_snapshot};
+use stock_a_spider::source::tencent::{parse_tencent, parse_tencent_with_snapshot};
 
 const DAY_START: i64 = 1_787_846_400_000; // 2026-08-28 00:00:00 +08:00
 
@@ -65,4 +65,27 @@ fn three_sources_real_fixtures_agree_within_volume_precision() {
         (t.ts - e.ts).abs() < 86_400_000,
         "tencent/eastmoney same day"
     );
+}
+
+#[test]
+fn tencent_and_sina_book_snapshots_have_five_levels_and_matching_volumes() {
+    let t_body = decode_gbk(include_bytes!("fixtures/tencent_560010.gbk"));
+    let (_, _, t_snapshot) = parse_tencent_with_snapshot(&t_body, DAY_START)
+        .unwrap()
+        .remove(0);
+
+    let s_body = decode_gbk(include_bytes!("fixtures/sina_560010.gbk"));
+    let (_, _, s_snapshot) = parse_sina_with_snapshot(&s_body).unwrap().remove(0);
+
+    assert_eq!(t_snapshot.bids.len(), 5);
+    assert_eq!(t_snapshot.asks.len(), 5);
+    assert_eq!(s_snapshot.bids.len(), 5);
+    assert_eq!(s_snapshot.asks.len(), 5);
+    // 两个源单位均已归一为股；采样时刻不同，价格允许随行情变化。
+    assert_eq!(t_snapshot.bids[0].volume, s_snapshot.bids[0].volume);
+    assert_eq!(t_snapshot.asks[0].volume, s_snapshot.asks[0].volume);
+    assert!(t_snapshot.bids.iter().all(|level| level.price > 0.0));
+    assert!(t_snapshot.asks.iter().all(|level| level.price > 0.0));
+    assert!(s_snapshot.bids.iter().all(|level| level.price > 0.0));
+    assert!(s_snapshot.asks.iter().all(|level| level.price > 0.0));
 }

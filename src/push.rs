@@ -10,15 +10,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{Receiver, Sender, channel, error::TrySendError};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+const DEFAULT_QUEUE_CAPACITY: usize = 1024;
 
 /// 推送健康计数。
 #[derive(Debug, Default)]
 pub struct PushHealth {
     sent: AtomicU64,
     failed: AtomicU64,
+    dropped: AtomicU64,
+    enqueued: AtomicU64,
     reconnects: AtomicU64,
 }
 
@@ -28,12 +32,22 @@ impl PushHealth {
         self.sent.load(Ordering::Relaxed)
     }
 
+    /// 成功进入内存队列的消息数。
+    pub fn enqueued(&self) -> u64 {
+        self.enqueued.load(Ordering::Relaxed)
+    }
+
+    /// 因队列已满而丢弃的消息数。
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
     /// 发送/连接失败次数。
     pub fn failed(&self) -> u64 {
         self.failed.load(Ordering::Relaxed)
     }
 
-    /// 成功重连次数。
+    /// 成功连接次数（包含首次连接和后续重连）。
     pub fn reconnects(&self) -> u64 {
         self.reconnects.load(Ordering::Relaxed)
     }
@@ -42,26 +56,43 @@ impl PushHealth {
 /// WS 推送客户端。内部后台 writer 持有连接，`send` 只入队、不阻塞数据路径。
 #[derive(Debug, Clone)]
 pub struct PushClient {
-    sender: UnboundedSender<MarketMessage>,
+    sender: Sender<MarketMessage>,
     health: Arc<PushHealth>,
 }
 
 impl PushClient {
     /// 创建客户端并启动后台 writer。
-    ///
-    /// 注意：当前使用无界 channel，webserver 长期离线时消息会在内存中堆积。
-    /// M3 量小可接受；M4 建议改为有界 + drop-oldest。
     pub fn new(ws_url: String, backoff: ReconnectBackoff) -> Self {
-        let (sender, receiver) = unbounded_channel();
+        Self::new_with_capacity(ws_url, backoff, DEFAULT_QUEUE_CAPACITY)
+    }
+
+    /// 创建客户端并注入队列容量，供测试或明确的部署配置使用。
+    pub fn new_with_capacity(ws_url: String, backoff: ReconnectBackoff, capacity: usize) -> Self {
+        let (sender, receiver) = channel(capacity.max(1));
         let health = Arc::new(PushHealth::default());
         let writer_health = Arc::clone(&health);
         tokio::spawn(run_writer(ws_url, receiver, backoff, writer_health));
         Self { sender, health }
     }
 
-    /// 将消息入队。返回 `false` 表示 writer 已停止（通常不会发生）。
+    /// 将消息非阻塞地放入内存队列。返回 `false` 表示队列已满或 writer 已停止；
+    /// 返回 `true` 只代表入队成功，不代表 WebSocket 对端已收到。
     pub fn send(&self, message: MarketMessage) -> bool {
-        self.sender.send(message).is_ok()
+        match self.sender.try_send(message) {
+            Ok(()) => {
+                self.health.enqueued.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            Err(TrySendError::Full(_)) => {
+                self.health.dropped.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!("WS 推送队列已满，丢弃消息");
+                false
+            }
+            Err(TrySendError::Closed(_)) => {
+                self.health.failed.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
     }
 
     /// 推送健康计数句柄。
@@ -72,7 +103,7 @@ impl PushClient {
 
 async fn run_writer(
     ws_url: String,
-    mut receiver: UnboundedReceiver<MarketMessage>,
+    mut receiver: Receiver<MarketMessage>,
     backoff: ReconnectBackoff,
     health: Arc<PushHealth>,
 ) {
@@ -210,6 +241,33 @@ mod tests {
             grow_backoff(Duration::from_secs(4), &backoff),
             Duration::from_secs(4)
         );
+    }
+
+    #[tokio::test]
+    async fn bounded_queue_rejects_when_server_is_unavailable() {
+        let client = PushClient::new_with_capacity(
+            "ws://127.0.0.1:1/ws".into(),
+            ReconnectBackoff::default(),
+            1,
+        );
+        let message = || MarketMessage::Tick {
+            symbol: Symbol::new(Market::A, "560010"),
+            data: Tick {
+                ts: 1,
+                price: 1.0,
+                volume: 1.0,
+                buy_price: None,
+                sell_price: None,
+                inout_flag: None,
+                serial: 1,
+            },
+        };
+
+        assert!(client.send(message()));
+        assert!(!client.send(message()));
+        assert_eq!(client.health().enqueued(), 1);
+        assert_eq!(client.health().dropped(), 1);
+        assert_eq!(client.health().sent(), 0);
     }
 
     #[tokio::test]

@@ -13,11 +13,12 @@
 //! 回退到下标 37。
 
 use super::{
-    QuoteSource, SourceError, cn_datetime_to_epoch_ms, decode_gbk, parse_f64, quoted_payload,
+    QuoteData, QuoteSource, SourceError, cn_datetime_to_epoch_ms, decode_gbk, parse_f64,
+    quoted_payload,
 };
 use chrono::{FixedOffset, TimeZone, Utc};
 use market_protocol::Symbol;
-use market_protocol::types::Quote;
+use market_protocol::types::{Level, Quote, QuoteSnapshot};
 use reqwest::Client;
 use std::collections::HashMap;
 use std::future::Future;
@@ -58,7 +59,10 @@ impl TencentSource {
         }
     }
 
-    async fn fetch_quotes_inner(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
+    async fn fetch_quote_data_inner(
+        &self,
+        symbols: &[Symbol],
+    ) -> Result<Vec<QuoteData>, SourceError> {
         if symbols.is_empty() {
             return Ok(Vec::new());
         }
@@ -83,9 +87,18 @@ impl TencentSource {
             .await
             .map_err(|e| SourceError::Transport(format!("读取腾讯响应失败: {e}")))?;
         let body = decode_gbk(&bytes);
-        let parsed = parse_tencent(&body, today_start_epoch_ms())?;
+        let parsed = parse_tencent_with_snapshot(&body, today_start_epoch_ms())?;
 
-        Ok(correlate_quotes(symbols, parsed))
+        Ok(correlate_quote_data(symbols, parsed))
+    }
+
+    async fn fetch_quotes_inner(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
+        Ok(self
+            .fetch_quote_data_inner(symbols)
+            .await?
+            .into_iter()
+            .map(|data| data.quote)
+            .collect())
     }
 }
 
@@ -101,6 +114,15 @@ impl QuoteSource for TencentSource {
         let this = self.clone();
         let symbols = symbols.to_vec();
         Box::pin(async move { this.fetch_quotes_inner(&symbols).await })
+    }
+
+    fn fetch_quote_data(
+        &self,
+        symbols: &[Symbol],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<QuoteData>, SourceError>> + Send>> {
+        let this = self.clone();
+        let symbols = symbols.to_vec();
+        Box::pin(async move { this.fetch_quote_data_inner(&symbols).await })
     }
 }
 
@@ -131,6 +153,17 @@ pub fn parse_tencent(
     body: &str,
     day_start_epoch_ms: i64,
 ) -> Result<Vec<(String, Quote)>, SourceError> {
+    Ok(parse_tencent_with_snapshot(body, day_start_epoch_ms)?
+        .into_iter()
+        .map(|(code, quote, _)| (code, quote))
+        .collect())
+}
+
+/// 解析腾讯批量响应，并同时返回每个标的的盘口快照。
+pub fn parse_tencent_with_snapshot(
+    body: &str,
+    day_start_epoch_ms: i64,
+) -> Result<Vec<(String, Quote, QuoteSnapshot)>, SourceError> {
     let mut quotes = Vec::new();
     let mut saw_any = false;
 
@@ -150,7 +183,10 @@ pub fn parse_tencent(
     Ok(quotes)
 }
 
-fn parse_tencent_line(line: &str, day_start_epoch_ms: i64) -> Result<(String, Quote), SourceError> {
+fn parse_tencent_line(
+    line: &str,
+    day_start_epoch_ms: i64,
+) -> Result<(String, Quote, QuoteSnapshot), SourceError> {
     if !line.starts_with("v_") {
         return Err(SourceError::Parse(format!("非 v_ 行: {line:?}")));
     }
@@ -194,7 +230,30 @@ fn parse_tencent_line(line: &str, day_start_epoch_ms: i64) -> Result<(String, Qu
         out_vol: Some(parse_f64(fields[7], "out_vol")? * 100.0),
     };
 
-    Ok((code, quote))
+    let snapshot = QuoteSnapshot {
+        ts,
+        bids: parse_book_levels(&fields, 9, "买")?,
+        asks: parse_book_levels(&fields, 19, "卖")?,
+    };
+
+    Ok((code, quote, snapshot))
+}
+
+fn parse_book_levels(fields: &[&str], start: usize, side: &str) -> Result<Vec<Level>, SourceError> {
+    let mut levels = Vec::new();
+    for level in 0..5 {
+        let price_field = fields.get(start + level * 2).copied().unwrap_or("");
+        let volume_field = fields.get(start + level * 2 + 1).copied().unwrap_or("");
+        if price_field.trim().is_empty() || price_field.trim() == "-" {
+            continue;
+        }
+
+        levels.push(Level {
+            price: parse_f64(price_field, &format!("{side}{}价格", level + 1))?,
+            volume: parse_f64(volume_field, &format!("{side}{}数量", level + 1))? * 100.0,
+        });
+    }
+    Ok(levels)
 }
 
 /// 解析腾讯时间字段。
@@ -271,8 +330,22 @@ fn today_start_epoch_ms() -> i64 {
 }
 
 /// 把解析结果按请求 `Symbol` 顺序关联；响应中缺失的符号直接跳过。
-fn correlate_quotes(symbols: &[Symbol], parsed: Vec<(String, Quote)>) -> Vec<Quote> {
-    let by_code: HashMap<String, Quote> = parsed.into_iter().collect();
+fn correlate_quote_data(
+    symbols: &[Symbol],
+    parsed: Vec<(String, Quote, QuoteSnapshot)>,
+) -> Vec<QuoteData> {
+    let by_code: HashMap<String, QuoteData> = parsed
+        .into_iter()
+        .map(|(code, quote, snapshot)| {
+            (
+                code,
+                QuoteData {
+                    quote,
+                    snapshot: Some(snapshot),
+                },
+            )
+        })
+        .collect();
 
     symbols
         .iter()

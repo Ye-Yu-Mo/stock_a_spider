@@ -45,9 +45,18 @@ pub use tencent::TencentSource;
 use chrono::{FixedOffset, NaiveDate, TimeZone};
 use encoding_rs::GBK;
 use market_protocol::Symbol;
-use market_protocol::types::Quote;
+use market_protocol::types::{Quote, QuoteSnapshot};
 use std::future::Future;
 use std::pin::Pin;
+
+/// 同一行情源返回的成交快照与盘口快照。
+///
+/// `snapshot` 使用 `Option` 表示源能力差异；没有盘口的源不能伪造五档数据。
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuoteData {
+    pub quote: Quote,
+    pub snapshot: Option<QuoteSnapshot>,
+}
 
 /// A 股行情源固定使用东八区。
 const CN_TZ_OFFSET_SECS: i32 = 8 * 3600;
@@ -76,6 +85,29 @@ pub trait QuoteSource: Send + Sync {
         &self,
         symbols: &[Symbol],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Quote>, SourceError>> + Send>>;
+
+    /// 批量拉取成交与盘口快照。
+    ///
+    /// 默认实现把旧行情源返回的 `Quote` 包装为无盘口记录，保证已有的
+    /// `QuoteSource` 实现无需修改即可继续工作。提供盘口的源应覆盖此方法，
+    /// 以便在一次 HTTP 请求中同时解析两类数据。
+    fn fetch_quote_data(
+        &self,
+        symbols: &[Symbol],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<QuoteData>, SourceError>> + Send>> {
+        let future = self.fetch_quotes(symbols);
+        Box::pin(async move {
+            future.await.map(|quotes| {
+                quotes
+                    .into_iter()
+                    .map(|quote| QuoteData {
+                        quote,
+                        snapshot: None,
+                    })
+                    .collect()
+            })
+        })
+    }
 }
 
 /// GBK 解码。非法字节按 `U+FFFD` 替换，不中断整条响应解析。

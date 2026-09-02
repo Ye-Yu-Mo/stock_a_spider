@@ -93,7 +93,7 @@ impl Bar {
 }
 
 /// K 线聚合器。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct KlineAggregator {
     periods: Vec<Period>,
     bars: HashMap<(Symbol, Period), Bar>,

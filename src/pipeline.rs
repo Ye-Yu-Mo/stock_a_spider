@@ -1,15 +1,15 @@
 //! 主数据管道：拉取 → 落库（ticks/quotes）→ kline 聚合落库 → 推送。
 //!
 //! 顺序保证：先落库成功再推送；推送失败只记日志/计数，不阻塞下一 cycle。
-//! 同一 `ts` 内消息全序：Quote → Tick → Kline。
+//! 同一 `ts` 内消息全序：Quote → Tick → Kline → QuoteSnapshot。
 
 use crate::db::Db;
 use crate::kline::{KlineAggregator, cn_day_start};
 use crate::push::PushClient;
-use crate::source::{FallbackChain, SourceError};
+use crate::source::{FallbackChain, QuoteData, SourceError};
 use market_protocol::Symbol;
 use market_protocol::message::MarketMessage;
-use market_protocol::types::{Quote, Tick};
+use market_protocol::types::Tick;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -28,7 +28,10 @@ pub struct CycleStats {
     pub quotes: usize,
     pub ticks: usize,
     pub klines: usize,
+    pub snapshots: usize,
+    /// 兼容字段：相关消息成功进入 WS 内存队列，不代表对端已收到。
     pub pushed: usize,
+    /// 兼容字段：相关消息未能进入 WS 内存队列。
     pub push_failed: usize,
 }
 
@@ -39,10 +42,26 @@ struct SerialCounter {
 }
 
 impl SerialCounter {
+    fn peek_next(&self, symbol: &Symbol, day_start: i64) -> i64 {
+        self.last
+            .get(&(symbol.clone(), day_start))
+            .copied()
+            .unwrap_or(0)
+            + 1
+    }
+
+    fn commit(&mut self, symbol: &Symbol, day_start: i64, serial: i64) {
+        self.last
+            .entry((symbol.clone(), day_start))
+            .and_modify(|last| *last = (*last).max(serial))
+            .or_insert(serial);
+    }
+
+    #[cfg(test)]
     fn next(&mut self, symbol: &Symbol, day_start: i64) -> i64 {
-        let entry = self.last.entry((symbol.clone(), day_start)).or_insert(0);
-        *entry += 1;
-        *entry
+        let serial = self.peek_next(symbol, day_start);
+        self.commit(symbol, day_start, serial);
+        serial
     }
 
     fn restore(&mut self, symbol: &Symbol, day_start: i64, max: i64) {
@@ -60,12 +79,23 @@ struct VolumeTracker {
 }
 
 impl VolumeTracker {
-    fn delta(&mut self, symbol: &Symbol, day_start: i64, cumulative: f64) -> f64 {
-        match self.last.insert((symbol.clone(), day_start), cumulative) {
-            Some(prev) if cumulative >= prev => cumulative - prev,
+    fn peek_delta(&self, symbol: &Symbol, day_start: i64, cumulative: f64) -> f64 {
+        match self.last.get(&(symbol.clone(), day_start)) {
+            Some(prev) if cumulative >= *prev => cumulative - *prev,
             // 当日首样本或源累计回退/重置：tick 增量取 0，与 kline 首样本口径一致。
             Some(_) | None => 0.0,
         }
+    }
+
+    fn commit(&mut self, symbol: &Symbol, day_start: i64, cumulative: f64) {
+        self.last.insert((symbol.clone(), day_start), cumulative);
+    }
+
+    #[cfg(test)]
+    fn delta(&mut self, symbol: &Symbol, day_start: i64, cumulative: f64) -> f64 {
+        let delta = self.peek_delta(symbol, day_start, cumulative);
+        self.commit(symbol, day_start, cumulative);
+        delta
     }
 
     fn restore(&mut self, symbol: &Symbol, day_start: i64, cumulative: f64) {
@@ -139,10 +169,12 @@ impl Pipeline {
 
     /// 收盘落库：finalize 指定交易日的所有未收 bar，并把最终值写入 `klines`。
     pub async fn finalize_day(&mut self, day_start: i64) -> Result<usize, PipelineError> {
-        let finalized = self.aggregator.finalize_day_with_symbols(day_start);
+        let mut candidate = self.aggregator.clone();
+        let finalized = candidate.finalize_day_with_symbols(day_start);
         for (symbol, kline) in &finalized {
             self.db.upsert_kline(symbol, kline).await?;
         }
+        self.aggregator = candidate;
         Ok(finalized.len())
     }
 
@@ -153,14 +185,16 @@ impl Pipeline {
             return Ok(CycleStats::default());
         }
 
-        let quotes = self.chain.fetch_quotes(&symbols).await?;
-        let paired = self.pair_quotes_with_symbols(&symbols, quotes).await?;
+        let data = self.chain.fetch_quote_data(&symbols).await?;
+        let paired = self.pair_quote_data_with_symbols(&symbols, data).await?;
 
         let mut stats = CycleStats::default();
-        for (symbol, quote) in paired {
+        for (symbol, data) in paired {
+            let quote = data.quote;
             let day = cn_day_start(quote.ts);
-            let tick_volume = self.volumes.delta(&symbol, day, quote.volume);
-            let serial = self.serials.next(&symbol, day);
+            let tick_volume = self.volumes.peek_delta(&symbol, day, quote.volume);
+            let serial = self.serials.peek_next(&symbol, day);
+            let mut candidate_aggregator = self.aggregator.clone();
             let tick = Tick {
                 ts: quote.ts,
                 price: quote.price,
@@ -175,14 +209,19 @@ impl Pipeline {
             self.db.insert_tick(&symbol, &tick).await?;
             self.db.upsert_quote(&symbol, &quote).await?;
 
-            let klines = self.aggregator.feed(&symbol, &quote);
+            let klines = candidate_aggregator.feed(&symbol, &quote);
             for kline in &klines {
                 self.db.upsert_kline(&symbol, kline).await?;
             }
             // write-through：把当前 in-progress bar 也幂等落库，保证重启/收盘不丢。
-            for kline in self.aggregator.active_klines_for_symbol(&symbol) {
+            for kline in candidate_aggregator.active_klines_for_symbol(&symbol) {
                 self.db.upsert_kline(&symbol, &kline).await?;
             }
+
+            // 所有数据库写入成功后才提交内存状态；失败时候选状态随本轮丢弃。
+            self.aggregator = candidate_aggregator;
+            self.serials.commit(&symbol, day, serial);
+            self.volumes.commit(&symbol, day, quote.volume);
 
             // 推送失败不进入数据路径。
             let quote_ok = self.push.send(MarketMessage::Quote {
@@ -199,11 +238,18 @@ impl Pipeline {
                     data: kline.clone(),
                 })
             });
+            let snapshot_ok = data.snapshot.as_ref().is_none_or(|snapshot| {
+                self.push.send(MarketMessage::QuoteSnapshot {
+                    symbol: symbol.clone(),
+                    data: snapshot.clone(),
+                })
+            });
 
             stats.quotes += 1;
             stats.ticks += 1;
             stats.klines += klines.len();
-            if quote_ok && tick_ok && kline_ok {
+            stats.snapshots += usize::from(data.snapshot.is_some());
+            if quote_ok && tick_ok && kline_ok && snapshot_ok {
                 stats.pushed += 1;
             } else {
                 stats.push_failed += 1;
@@ -214,23 +260,23 @@ impl Pipeline {
     }
 
     /// 批量返回与输入数量不一致时（个别标的缺失），退化为逐只拉取以保证 symbol 映射正确。
-    async fn pair_quotes_with_symbols(
+    async fn pair_quote_data_with_symbols(
         &self,
         symbols: &[Symbol],
-        quotes: Vec<Quote>,
-    ) -> Result<Vec<(Symbol, Quote)>, PipelineError> {
-        if quotes.len() == symbols.len() {
-            return Ok(symbols.iter().cloned().zip(quotes).collect());
+        data: Vec<QuoteData>,
+    ) -> Result<Vec<(Symbol, QuoteData)>, PipelineError> {
+        if data.len() == symbols.len() {
+            return Ok(symbols.iter().cloned().zip(data).collect());
         }
 
         let mut paired = Vec::new();
         for symbol in symbols {
             let mut one = self
                 .chain
-                .fetch_quotes(std::slice::from_ref(symbol))
+                .fetch_quote_data(std::slice::from_ref(symbol))
                 .await?;
-            if let Some(quote) = one.pop() {
-                paired.push((symbol.clone(), quote));
+            if let Some(data) = one.pop() {
+                paired.push((symbol.clone(), data));
             }
         }
         Ok(paired)
@@ -257,6 +303,26 @@ mod tests {
         // 重启恢复：max=5，下一次应为 6。
         counter.restore(&s, day1, 5);
         assert_eq!(counter.next(&s, day1), 6);
+    }
+
+    #[test]
+    fn candidate_state_does_not_advance_until_commit() {
+        let s = Symbol::new(Market::A, "560010");
+        let day = 1_000_000;
+        let mut serials = SerialCounter::default();
+        let mut volumes = VolumeTracker::default();
+
+        serials.commit(&s, day, 1);
+        volumes.commit(&s, day, 100.0);
+        assert_eq!(serials.peek_next(&s, day), 2);
+        assert_eq!(serials.peek_next(&s, day), 2);
+        assert_eq!(volumes.peek_delta(&s, day, 150.0), 50.0);
+        assert_eq!(volumes.peek_delta(&s, day, 150.0), 50.0);
+
+        serials.commit(&s, day, 2);
+        volumes.commit(&s, day, 150.0);
+        assert_eq!(serials.peek_next(&s, day), 3);
+        assert_eq!(volumes.peek_delta(&s, day, 180.0), 30.0);
     }
 
     #[test]

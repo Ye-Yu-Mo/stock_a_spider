@@ -7,7 +7,7 @@
 //! `spider_source_cycles_total{source, result="ok"|"error"}`、
 //! `spider_fallback_switches_total`。
 
-use super::{QuoteSource, SourceError};
+use super::{QuoteData, QuoteSource, SourceError};
 use market_protocol::Symbol;
 use market_protocol::types::Quote;
 use std::collections::HashMap;
@@ -109,6 +109,44 @@ impl FallbackChain {
                         "行情源拉取成功"
                     );
                     return Ok(quotes);
+                }
+                Err(err) => {
+                    self.health.record_err(name, &err);
+                    tracing::warn!(
+                        source = name,
+                        result = "error",
+                        error = %err,
+                        "行情源拉取失败，切换到下一源"
+                    );
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            SourceError::Unavailable("fallback 链为空，没有任何可用行情源".into())
+        }))
+    }
+
+    /// 按序拉取成交与盘口快照，保证两者来自同一个成功源。
+    pub async fn fetch_quote_data(
+        &self,
+        symbols: &[Symbol],
+    ) -> Result<Vec<QuoteData>, SourceError> {
+        let mut last_err = None;
+
+        for source in &self.sources {
+            let name = source.name();
+            match source.fetch_quote_data(symbols).await {
+                Ok(data) => {
+                    self.health.record_ok(name);
+                    tracing::info!(
+                        source = name,
+                        result = "ok",
+                        quotes = data.len(),
+                        "行情源拉取成功"
+                    );
+                    return Ok(data);
                 }
                 Err(err) => {
                     self.health.record_err(name, &err);
@@ -292,6 +330,65 @@ mod tests {
 
         assert_eq!(health.ok_cycles("tencent"), 2);
         assert_eq!(health.err_cycles("tencent"), 0);
+    }
+
+    #[tokio::test]
+    async fn quote_data_falls_back_and_keeps_snapshot() {
+        #[derive(Clone)]
+        struct SnapshotSource {
+            data: Result<Vec<QuoteData>, SourceError>,
+        }
+
+        impl QuoteSource for SnapshotSource {
+            fn name(&self) -> &'static str {
+                "snapshot"
+            }
+
+            fn fetch_quotes(
+                &self,
+                _symbols: &[Symbol],
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<Quote>, SourceError>> + Send>> {
+                let data = self.data.clone();
+                Box::pin(async move {
+                    data.map(|items| items.into_iter().map(|item| item.quote).collect())
+                })
+            }
+
+            fn fetch_quote_data(
+                &self,
+                _symbols: &[Symbol],
+            ) -> Pin<Box<dyn Future<Output = Result<Vec<QuoteData>, SourceError>> + Send>>
+            {
+                let data = self.data.clone();
+                Box::pin(async move { data })
+            }
+        }
+
+        let snapshot = market_protocol::types::QuoteSnapshot {
+            ts: quote().ts,
+            bids: vec![market_protocol::types::Level {
+                price: 3.207,
+                volume: 35_500.0,
+            }],
+            asks: Vec::new(),
+        };
+        let chain = FallbackChain::new(vec![
+            Box::new(MockSource {
+                name: "tencent",
+                result: Err(SourceError::Transport("down".into())),
+            }),
+            Box::new(SnapshotSource {
+                data: Ok(vec![QuoteData {
+                    quote: quote(),
+                    snapshot: Some(snapshot.clone()),
+                }]),
+            }),
+        ]);
+
+        let data = chain.fetch_quote_data(&[a_symbol()]).await.unwrap();
+        assert_eq!(data[0].snapshot, Some(snapshot));
+        assert_eq!(chain.health().err_cycles("tencent"), 1);
+        assert_eq!(chain.health().ok_cycles("snapshot"), 1);
     }
 
     #[tokio::test]

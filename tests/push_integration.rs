@@ -2,7 +2,7 @@
 
 use futures_util::StreamExt;
 use market_protocol::message::MarketMessage;
-use market_protocol::types::{Kline, Period, Quote, Tick};
+use market_protocol::types::{Kline, Level, Period, Quote, QuoteSnapshot, Tick};
 use market_protocol::{Market, Symbol};
 use std::time::Duration;
 use stock_a_spider::config::ReconnectBackoff;
@@ -21,7 +21,7 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
         let (stream, _) = listener.accept().await.expect("accept ws");
         let mut ws: WebSocketStream<TcpStream> = accept_async(stream).await.expect("ws handshake");
         let mut texts = Vec::new();
-        while texts.len() < 3 {
+        while texts.len() < 4 {
             match ws.next().await {
                 Some(Ok(Message::Text(text))) => texts.push(text.to_string()),
                 Some(Ok(_)) => {}
@@ -42,6 +42,7 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
     );
 
     let symbol = Symbol::new(Market::A, "560010");
+    let health = client.health();
     client.send(MarketMessage::Quote {
         symbol: symbol.clone(),
         data: Quote {
@@ -85,12 +86,37 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
         },
     });
 
+    client.send(MarketMessage::QuoteSnapshot {
+        symbol: symbol.clone(),
+        data: QuoteSnapshot {
+            ts: 1_787_880_600_000,
+            bids: vec![Level {
+                price: 3.19,
+                volume: 100.0,
+            }],
+            asks: vec![Level {
+                price: 3.21,
+                volume: 200.0,
+            }],
+        },
+    });
+
     let texts = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("mock ws server timeout")
         .expect("mock ws server panicked");
 
-    assert_eq!(texts.len(), 3);
+    for _ in 0..30 {
+        if health.sent() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(health.enqueued(), 4);
+    assert_eq!(health.sent(), 4);
+    assert_eq!(health.dropped(), 0);
+
+    assert_eq!(texts.len(), 4);
     let kinds: Vec<&str> = texts
         .iter()
         .map(|text| {
@@ -103,7 +129,26 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
             }
         })
         .collect();
-    assert_eq!(kinds, vec!["quote", "tick", "kline"]);
+    assert_eq!(kinds, vec!["quote", "tick", "kline", "quote_snapshot"]);
+    match serde_json::from_str::<MarketMessage>(&texts[3]).expect("valid snapshot") {
+        MarketMessage::QuoteSnapshot { data, .. } => {
+            assert_eq!(
+                data.bids[0],
+                Level {
+                    price: 3.19,
+                    volume: 100.0
+                }
+            );
+            assert_eq!(
+                data.asks[0],
+                Level {
+                    price: 3.21,
+                    volume: 200.0
+                }
+            );
+        }
+        other => panic!("expected quote snapshot, got {other:?}"),
+    }
 }
 
 #[tokio::test]

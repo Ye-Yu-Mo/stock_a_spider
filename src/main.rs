@@ -7,8 +7,17 @@ use stock_a_spider::config::Config;
 use stock_a_spider::db::Db;
 use stock_a_spider::pipeline::Pipeline;
 use stock_a_spider::push::PushClient;
-use stock_a_spider::scheduler::{cn_now, in_trading_hours, next_trading_start};
+use stock_a_spider::scheduler::{cn_now, end_of_day_due, in_trading_hours, next_trading_start};
 use stock_a_spider::source::{EastmoneySource, FallbackChain, SinaSource, TencentSource};
+
+fn day_start_epoch_ms(day: NaiveDate) -> i64 {
+    let tz = FixedOffset::east_opt(8 * 3600).expect("+08:00 offset valid");
+    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight is valid");
+    tz.from_local_datetime(&midnight)
+        .single()
+        .expect("midnight maps to exactly one timestamp")
+        .timestamp_millis()
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -47,6 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     pipeline.seed().await?;
     tracing::info!("spider 管道启动完成");
 
+    let mut last_finalize_day: Option<NaiveDate> = None;
     let mut last_retention_day: Option<NaiveDate> = None;
     let cycle_timeout = Duration::from_secs(2);
 
@@ -59,8 +69,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         quotes = stats.quotes,
                         ticks = stats.ticks,
                         klines = stats.klines,
-                        pushed = stats.pushed,
-                        push_failed = stats.push_failed,
+                        queued = stats.pushed,
+                        queue_rejected = stats.push_failed,
                         "cycle 完成"
                     );
                 }
@@ -73,44 +83,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             tokio::time::sleep(Duration::from_secs(config.poll_interval_secs.max(1))).await;
         } else {
-            if last_retention_day != Some(now.date()) {
-                // 收盘 finalize：把内存中未收 bar 以最终值落库，并标记该日已关闭。
-                let tz = FixedOffset::east_opt(8 * 3600).expect("+08:00 offset valid");
-                let midnight = now.date().and_hms_opt(0, 0, 0).expect("midnight is valid");
-                let day_start = tz
-                    .from_local_datetime(&midnight)
-                    .single()
-                    .expect("midnight maps to exactly one timestamp")
-                    .timestamp_millis();
-                match pipeline.finalize_day(day_start).await {
-                    Ok(count) => {
-                        tracing::info!(finalized = count, "收盘 finalize 完成");
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "收盘 finalize 失败");
+            if end_of_day_due(now, &config.trading_hours, &config.holidays) {
+                let day = now.date();
+                let day_start = day_start_epoch_ms(day);
+
+                if last_finalize_day != Some(day) {
+                    match pipeline.finalize_day(day_start).await {
+                        Ok(count) => {
+                            tracing::info!(finalized = count, "收盘 finalize 完成");
+                            last_finalize_day = Some(day);
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "收盘 finalize 失败，将重试");
+                        }
                     }
                 }
 
-                match db
-                    .retention(
-                        config.keep_ticks_days,
-                        config.keep_klines_days,
-                        chrono::Utc::now().timestamp_millis(),
-                    )
-                    .await
-                {
-                    Ok(stats) => {
-                        tracing::info!(
-                            ticks_deleted = stats.ticks_deleted,
-                            klines_deleted = stats.klines_deleted,
-                            "retention 清理完成"
-                        );
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "retention 清理失败");
+                if last_retention_day != Some(day) {
+                    match db
+                        .retention(
+                            config.keep_ticks_days,
+                            config.keep_klines_days,
+                            chrono::Utc::now().timestamp_millis(),
+                        )
+                        .await
+                    {
+                        Ok(stats) => {
+                            tracing::info!(
+                                ticks_deleted = stats.ticks_deleted,
+                                klines_deleted = stats.klines_deleted,
+                                "retention 清理完成"
+                            );
+                            last_retention_day = Some(day);
+                        }
+                        Err(err) => {
+                            tracing::warn!(error = %err, "retention 清理失败，将重试");
+                        }
                     }
                 }
-                last_retention_day = Some(now.date());
+
+                if last_finalize_day != Some(day) || last_retention_day != Some(day) {
+                    tokio::time::sleep(Duration::from_secs(config.poll_interval_secs.max(1))).await;
+                    continue;
+                }
             }
 
             let next = next_trading_start(now, &config.trading_hours, &config.holidays);

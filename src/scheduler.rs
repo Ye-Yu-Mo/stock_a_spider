@@ -36,6 +36,13 @@ pub fn is_trading_day(date: NaiveDate, holidays: &[NaiveDate]) -> bool {
     !holidays.contains(&date)
 }
 
+/// 判断交易日收盘任务是否到期。
+///
+/// 午休和下午开盘前都不应 finalize；只有交易日到达下午收盘边界后才到期。
+pub fn end_of_day_due(now: NaiveDateTime, hours: &TradingHours, holidays: &[NaiveDate]) -> bool {
+    is_trading_day(now.date(), holidays) && now.time() >= hours.afternoon_close
+}
+
 /// 下一个交易时段起点。若当前在交易时段内，返回下一个非交易时段的起点（即下午开盘或次日）。
 pub fn next_trading_start(
     now: NaiveDateTime,
@@ -84,6 +91,16 @@ mod tests {
         assert!(in_trading_hours(dt("2026-08-28", "13:00:00"), &h, &[]));
         assert!(!in_trading_hours(dt("2026-08-28", "15:00:00"), &h, &[]));
         assert!(!in_trading_hours(dt("2026-08-28", "12:00:00"), &h, &[]));
+    }
+
+    #[test]
+    fn end_of_day_is_only_due_after_afternoon_close() {
+        let h = hours();
+        assert!(!end_of_day_due(dt("2026-08-28", "11:30:00"), &h, &[]));
+        assert!(!end_of_day_due(dt("2026-08-28", "12:00:00"), &h, &[]));
+        assert!(!end_of_day_due(dt("2026-08-28", "13:00:00"), &h, &[]));
+        assert!(end_of_day_due(dt("2026-08-28", "15:00:00"), &h, &[]));
+        assert!(!end_of_day_due(dt("2026-08-29", "15:00:00"), &h, &[]));
     }
 
     #[test]

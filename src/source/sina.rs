@@ -7,10 +7,11 @@
 //! 请求必须携带 `Referer: https://finance.sina.com.cn`，否则会被源拒绝。
 
 use super::{
-    QuoteSource, SourceError, cn_datetime_to_epoch_ms, decode_gbk, parse_f64, quoted_payload,
+    QuoteData, QuoteSource, SourceError, cn_datetime_to_epoch_ms, decode_gbk, parse_f64,
+    quoted_payload,
 };
 use market_protocol::Symbol;
-use market_protocol::types::Quote;
+use market_protocol::types::{Level, Quote, QuoteSnapshot};
 use reqwest::Client;
 use std::future::Future;
 use std::pin::Pin;
@@ -48,7 +49,10 @@ impl SinaSource {
         }
     }
 
-    async fn fetch_quotes_inner(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
+    async fn fetch_quote_data_inner(
+        &self,
+        symbols: &[Symbol],
+    ) -> Result<Vec<QuoteData>, SourceError> {
         if symbols.is_empty() {
             return Ok(Vec::new());
         }
@@ -74,9 +78,18 @@ impl SinaSource {
             .await
             .map_err(|e| SourceError::Transport(format!("读取新浪响应失败: {e}")))?;
         let body = decode_gbk(&bytes);
-        let parsed = parse_sina(&body)?;
+        let parsed = parse_sina_with_snapshot(&body)?;
 
-        Ok(correlate_quotes(symbols, parsed))
+        Ok(correlate_quote_data(symbols, parsed))
+    }
+
+    async fn fetch_quotes_inner(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
+        Ok(self
+            .fetch_quote_data_inner(symbols)
+            .await?
+            .into_iter()
+            .map(|data| data.quote)
+            .collect())
     }
 }
 
@@ -92,6 +105,15 @@ impl QuoteSource for SinaSource {
         let this = self.clone();
         let symbols = symbols.to_vec();
         Box::pin(async move { this.fetch_quotes_inner(&symbols).await })
+    }
+
+    fn fetch_quote_data(
+        &self,
+        symbols: &[Symbol],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<QuoteData>, SourceError>> + Send>> {
+        let this = self.clone();
+        let symbols = symbols.to_vec();
+        Box::pin(async move { this.fetch_quote_data_inner(&symbols).await })
     }
 }
 
@@ -115,6 +137,16 @@ fn sina_code(code: &str) -> String {
 ///
 /// 返回 `(代码, Quote)` 列表；响应中缺失的请求符号由调用方负责跳过。
 pub fn parse_sina(body: &str) -> Result<Vec<(String, Quote)>, SourceError> {
+    Ok(parse_sina_with_snapshot(body)?
+        .into_iter()
+        .map(|(code, quote, _)| (code, quote))
+        .collect())
+}
+
+/// 解析新浪批量响应，并同时返回每个标的的盘口快照。
+pub fn parse_sina_with_snapshot(
+    body: &str,
+) -> Result<Vec<(String, Quote, QuoteSnapshot)>, SourceError> {
     let mut quotes = Vec::new();
     let mut saw_any = false;
 
@@ -134,7 +166,7 @@ pub fn parse_sina(body: &str) -> Result<Vec<(String, Quote)>, SourceError> {
     Ok(quotes)
 }
 
-fn parse_sina_line(line: &str) -> Result<(String, Quote), SourceError> {
+fn parse_sina_line(line: &str) -> Result<(String, Quote, QuoteSnapshot), SourceError> {
     if !line.contains("hq_str_") {
         return Err(SourceError::Parse(format!("非 hq_str_ 行: {line:?}")));
     }
@@ -164,7 +196,51 @@ fn parse_sina_line(line: &str) -> Result<(String, Quote), SourceError> {
         out_vol: None,
     };
 
-    Ok((code, quote))
+    let extended_layout = is_extended_sina_layout(&fields);
+    let (ask_prices, ask_volumes) = if extended_layout {
+        // 部分新浪响应在五档后还带第六档价格：第六档价格位于买一/卖一
+        // 价格序列的末端，不能把它当作数量字段；本分支按 34 字段样本对齐。
+        ([7, 21, 23, 25, 27], [20, 22, 24, 26, 28])
+    } else {
+        ([7, 20, 22, 24, 26], [19, 21, 23, 25, 27])
+    };
+    let snapshot = QuoteSnapshot {
+        ts,
+        bids: parse_book_levels(&fields, [6, 11, 13, 15, 17], [10, 12, 14, 16, 18], "买")?,
+        asks: parse_book_levels(&fields, ask_prices, ask_volumes, "卖")?,
+    };
+
+    Ok((code, quote, snapshot))
+}
+
+fn is_extended_sina_layout(fields: &[&str]) -> bool {
+    fields.len() >= 34
+        && fields[19].contains('.')
+        && fields[20].parse::<f64>().is_ok()
+        && !fields[20].contains('.')
+        && fields[29].contains('.')
+}
+
+fn parse_book_levels(
+    fields: &[&str],
+    price_indexes: [usize; 5],
+    volume_indexes: [usize; 5],
+    side: &str,
+) -> Result<Vec<Level>, SourceError> {
+    let mut levels = Vec::new();
+    for level in 0..5 {
+        let price_field = fields.get(price_indexes[level]).copied().unwrap_or("");
+        let volume_field = fields.get(volume_indexes[level]).copied().unwrap_or("");
+        if price_field.trim().is_empty() || price_field.trim() == "-" {
+            continue;
+        }
+
+        levels.push(Level {
+            price: parse_f64(price_field, &format!("{side}{}价格", level + 1))?,
+            volume: parse_f64(volume_field, &format!("{side}{}数量", level + 1))?,
+        });
+    }
+    Ok(levels)
 }
 
 /// 从 `var hq_str_sh560010="..."` 行前缀抽取 A 股代码，返回 `560010`。
@@ -224,8 +300,22 @@ fn parse_component(s: &str, field: &str) -> Result<i32, SourceError> {
 }
 
 /// 把解析结果按请求 `Symbol` 顺序关联；响应中缺失的符号直接跳过。
-fn correlate_quotes(symbols: &[Symbol], parsed: Vec<(String, Quote)>) -> Vec<Quote> {
-    let by_code: std::collections::HashMap<String, Quote> = parsed.into_iter().collect();
+fn correlate_quote_data(
+    symbols: &[Symbol],
+    parsed: Vec<(String, Quote, QuoteSnapshot)>,
+) -> Vec<QuoteData> {
+    let by_code: std::collections::HashMap<String, QuoteData> = parsed
+        .into_iter()
+        .map(|(code, quote, snapshot)| {
+            (
+                code,
+                QuoteData {
+                    quote,
+                    snapshot: Some(snapshot),
+                },
+            )
+        })
+        .collect();
 
     symbols
         .iter()

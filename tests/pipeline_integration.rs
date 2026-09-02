@@ -1,0 +1,214 @@
+//! Pipeline 到 mock WebSocket 的完整集成测试。
+
+use futures_util::StreamExt;
+use market_protocol::message::MarketMessage;
+use market_protocol::types::{Level, Period, Quote, QuoteSnapshot};
+use market_protocol::{Market, Symbol};
+use std::env;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use stock_a_spider::config::Config;
+use stock_a_spider::db::Db;
+use stock_a_spider::pipeline::Pipeline;
+use stock_a_spider::push::PushClient;
+use stock_a_spider::source::{FallbackChain, QuoteData, QuoteSource, SourceError};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{WebSocketStream, accept_async};
+
+fn dsn() -> String {
+    env::var("TEST_DATABASE_URL")
+        .or_else(|_| env::var("DATABASE_URL"))
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/stock_a_spider".into())
+}
+
+#[derive(Clone)]
+struct ErrorSource;
+
+impl QuoteSource for ErrorSource {
+    fn name(&self) -> &'static str {
+        "failed-primary"
+    }
+
+    fn fetch_quotes(
+        &self,
+        _symbols: &[Symbol],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Quote>, SourceError>> + Send>> {
+        Box::pin(async { Err(SourceError::Unavailable("primary down".into())) })
+    }
+}
+
+type QuoteDataSequence = Arc<Mutex<Vec<Result<Vec<QuoteData>, SourceError>>>>;
+
+#[derive(Clone)]
+struct SequenceSource {
+    values: QuoteDataSequence,
+}
+
+impl QuoteSource for SequenceSource {
+    fn name(&self) -> &'static str {
+        "snapshot-secondary"
+    }
+
+    fn fetch_quotes(
+        &self,
+        _symbols: &[Symbol],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Quote>, SourceError>> + Send>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn fetch_quote_data(
+        &self,
+        _symbols: &[Symbol],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<QuoteData>, SourceError>> + Send>> {
+        let result = self.values.lock().expect("sequence lock").remove(0);
+        Box::pin(async move { result })
+    }
+}
+
+fn quote(ts: i64, price: f64, volume: f64) -> Quote {
+    Quote {
+        ts,
+        price,
+        open: price,
+        high: price,
+        low: price,
+        pre_close: price,
+        volume,
+        amount: price * volume,
+        in_vol: None,
+        out_vol: None,
+    }
+}
+
+fn quote_data(ts: i64, price: f64, volume: f64) -> QuoteData {
+    QuoteData {
+        quote: quote(ts, price, volume),
+        snapshot: Some(QuoteSnapshot {
+            ts,
+            bids: vec![Level {
+                price: price - 0.01,
+                volume: 100.0,
+            }],
+            asks: vec![Level {
+                price: price + 0.01,
+                volume: 200.0,
+            }],
+        }),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
+    let db = Db::connect(&dsn()).await.expect("connect db");
+    db.migrate().await.expect("migrate db");
+    let symbol = Symbol::new(Market::A, "560012");
+    sqlx::query("DELETE FROM ticks WHERE market = 'A' AND code = '560012'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM quotes WHERE market = 'A' AND code = '560012'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM klines WHERE market = 'A' AND code = '560012'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM symbols WHERE market = 'A' AND code = '560012'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept ws");
+        let mut ws: WebSocketStream<TcpStream> = accept_async(stream).await.expect("handshake");
+        let mut messages = Vec::new();
+        while messages.len() < 7 {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => messages.push(text.to_string()),
+                Some(Ok(_)) => {}
+                Some(Err(err)) => panic!("ws read error: {err}"),
+                None => break,
+            }
+        }
+        messages
+    });
+
+    let t0 = 1_787_880_600_000_i64;
+    let secondary = SequenceSource {
+        values: Arc::new(Mutex::new(vec![
+            Ok(vec![quote_data(t0, 3.20, 100.0)]),
+            Ok(vec![quote_data(t0 + 60_000, 3.21, 150.0)]),
+        ])),
+    };
+    let chain = Arc::new(FallbackChain::new(vec![
+        Box::new(ErrorSource),
+        Box::new(secondary),
+    ]));
+    let health = chain.health();
+
+    let config = Config {
+        watchlist: vec![symbol.clone()],
+        periods: vec![Period::M1],
+        ..Config::default()
+    };
+    let push = PushClient::new(
+        format!("ws://{addr}/ws"),
+        stock_a_spider::config::ReconnectBackoff {
+            initial_secs: 1,
+            max_secs: 1,
+            factor: 1.0,
+        },
+    );
+    let push_health = push.health();
+    let mut pipeline = Pipeline::new(chain, db.clone(), config, push);
+    pipeline.seed_at(t0).await.expect("seed pipeline");
+
+    let first = pipeline.run_cycle().await.expect("first cycle");
+    assert_eq!(first.snapshots, 1);
+    let second = pipeline.run_cycle().await.expect("second cycle");
+    assert_eq!(second.klines, 1);
+    assert_eq!(second.snapshots, 1);
+    assert_eq!(health.err_cycles("failed-primary"), 2);
+    assert_eq!(health.ok_cycles("snapshot-secondary"), 2);
+
+    let messages = tokio::time::timeout(std::time::Duration::from_secs(3), server)
+        .await
+        .expect("ws server timeout")
+        .expect("ws server task failed");
+    let kinds: Vec<&str> = messages
+        .iter()
+        .map(
+            |text| match serde_json::from_str::<MarketMessage>(text).unwrap() {
+                MarketMessage::Quote { .. } => "quote",
+                MarketMessage::Tick { .. } => "tick",
+                MarketMessage::Kline { .. } => "kline",
+                MarketMessage::QuoteSnapshot { .. } => "quote_snapshot",
+            },
+        )
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "quote",
+            "tick",
+            "quote_snapshot",
+            "quote",
+            "tick",
+            "kline",
+            "quote_snapshot"
+        ]
+    );
+    for _ in 0..30 {
+        if push_health.sent() >= 7 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(push_health.sent(), 7);
+}

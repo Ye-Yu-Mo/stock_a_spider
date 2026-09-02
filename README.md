@@ -19,7 +19,7 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 - **拉取**：`FallbackChain` 顺序尝试三源，只有 transport/parse 错误才切换，业务级
   空数据不切换。
 - **落库**：先落库成功再推送；幂等 upsert，重连/重推/重启都不产生重复行。
-- **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline`，断线指数退避重连。
+- **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline` / `QuoteSnapshot`，盘口只推送不落库，使用有界非阻塞队列，断线指数退避重连。`send()` 成功仅代表入队，不代表下游 ACK；可靠 outbox/ACK/断点重放尚未实现。
 - **调度**：交易时段（09:30–11:30、13:00–15:00，东八区）内按轮询周期拉取，非交易
   时段待机。
 
@@ -30,7 +30,7 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 | 三源 failover | 主源腾讯 → 备1 新浪 → 备2 东财单只兜底；每 cycle 记录实际使用源 + 健康计数 |
 | 实时落库 | `ticks`（轮询样本序列）/ `quotes`（最新快照）/ `klines`（实时聚合），幂等键 |
 | kline 聚合 | 按 `Period`（1m/5m/…/1d）从快照累计量差分聚合，重启从已落库 bar seed 无缝续接 |
-| 协议推送 | `market_protocol` 的 `MarketMessage`，WS 断线自动重连，只发消息帧 |
+| 协议推送 | `market_protocol` 的 `MarketMessage`（Quote/Tick/Kline/QuoteSnapshot），WS 断线自动重连，只发消息帧 |
 | 交易时段调度 | 东八区交易时段轮询，节假日排除（`holidays` 配置），非交易时段待机 + 每日保留清理 |
 
 ## 快速开始
@@ -89,8 +89,9 @@ cargo run
 | 备 1 | 新浪 `hq.sinajs.cn` | GBK，`,` 分隔，批量 | 需 `Referer` |
 | 备 2 | 东财 `push2.eastmoney.com` | JSON，单只 | 仅兜底 |
 
-GBK 解码、字段分隔解析均以真实样本 fixture 固化（`tests/fixtures/`），三源对同一
-标的的 OHLC/amount 解析一致性由 `tests/three_source_consistency.rs` 锁定。
+GBK 解码、字段分隔解析均以真实样本 fixture 固化（`tests/fixtures/`），腾讯/新浪对同一
+标的的 OHLC/amount/盘口解析一致性由 `tests/three_source_consistency.rs` 锁定；东财不提供
+盘口字段时不伪造 `QuoteSnapshot`。
 
 ## 项目结构
 
