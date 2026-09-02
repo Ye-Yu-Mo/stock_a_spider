@@ -13,7 +13,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  validate:
+    name: Validate release metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify package and tag version
+        shell: bash
+        run: |
+          cargo package --locked
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            package_version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+            tag_version="${GITHUB_REF_NAME#v}"
+            test "${package_version}" = "${tag_version}"
+          fi
+
   build:
+    needs: validate
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:

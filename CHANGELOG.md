@@ -16,6 +16,35 @@
 
 ---
 
+## [0.2.0] - 2026-09-02
+
+### Added
+
+- 新增 `QuoteSnapshot` 盘口快照推送：腾讯/新浪解析买卖五档，统一数量单位为股，
+  通过 `MarketMessage::QuoteSnapshot` 推送到 webserver。
+- 新增 source → fallback → pipeline → WS 的盘口快照集成测试、盘口边界测试和真实 fixture
+  校验。
+
+### Changed
+
+- `QuoteSource` 增加向后兼容的 `fetch_quote_data` 扩展；不提供盘口的行情源返回明确的
+  `snapshot: None`，不伪造盘口数据。
+- WS 推送队列改为有界非阻塞队列，新增入队、丢弃和实际发送健康计数。
+- Pipeline 的 serial、成交量基线和 K 线聚合改为数据库写入成功后提交，支持失败重试时
+  保持状态不跳号。
+
+### Fixed
+
+- 修复午休时段误执行收盘 finalize 导致下午 K 线停止更新的问题。
+- 修复 finalize/retention 失败后仍被标记为完成、后续不再重试的问题。
+- 修复 PostgreSQL 集成测试之间共享固定数据导致 retention 断言污染的问题。
+
+### Security
+
+- 无。
+
+---
+
 ## [0.1.2] - 2026-08-31
 
 ### Fixed

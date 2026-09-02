@@ -36,7 +36,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Rust tests
-        run: cargo test --locked
+        run: cargo test --locked --all-targets
+
+      - name: Verify package
+        run: cargo package --locked
 
       - name: Build docs
         run: cargo doc --locked --no-deps
