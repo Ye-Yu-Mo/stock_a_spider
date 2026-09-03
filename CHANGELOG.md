@@ -16,6 +16,38 @@
 
 ---
 
+## [0.3.0] - 2026-09-03
+
+### Added
+
+- 新增可选的 Prometheus-compatible `/metrics` endpoint，暴露 WS 入队、发送、丢弃、失败、连接状态和队列深度。
+- 新增交易时段 orchestration 测试，覆盖午休、下午开盘、收盘任务、失败重试和周末/节假日切换。
+- 新增 PostgreSQL 集成测试 schema 隔离和 CI PostgreSQL 测试 job。
+
+### Changed
+
+- Pipeline 将单标的一轮 tick、quote 和 Kline 写入放入同一数据库事务，数据库提交成功后才提交 serial、成交量基线和 Kline 内存状态。
+- WS 推送明确采用有界 best-effort 语义：区分入队、socket 写入、队列丢弃、消息写失败、连接失败和读取失败；不提供 ACK、outbox 或断点重放。
+- 行情源批量契约收紧为完整且按请求顺序返回；空、部分、重复或代码错配结果会按错误处理并触发 fallback。
+- README、Rustdoc、review 和 TODO 的版本能力、盘口策略与行情源能力差异说明统一。
+
+### Fixed
+
+- 修复批量行情部分返回或重复代码可能导致标的错配的问题。
+- 修复 Pipeline 数据库写入失败后可能留下半写状态的问题。
+- 修复数据库集成测试共享 schema 和固定数据造成的测试污染问题。
+
+### Tests
+
+- 默认测试套件当前通过 89 个测试，数据库相关 3 个测试需通过 `TEST_DATABASE_URL` 显式执行。
+- PostgreSQL 集成测试验证 migration、幂等写入、retention、事务回滚和 Pipeline 到 WebSocket 的完整链路。
+
+### Security
+
+- 无。
+
+---
+
 ## [0.2.0] - 2026-09-02
 
 ### Added

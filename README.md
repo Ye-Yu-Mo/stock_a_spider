@@ -1,5 +1,7 @@
 # stock_a_spider
 
+当前版本：`v0.3.0`
+
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
 
 A 股实时行情 spider：从公共行情源拉取实时行情，落库 PostgreSQL，并按
@@ -26,11 +28,12 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 
 | 能力 | 说明 |
 |---|---|
-| 三源 failover | 主源腾讯 → 备1 新浪 → 备2 东财单只兜底；每 cycle 记录实际使用源 + 健康计数 |
-| 实时落库 | `ticks`（轮询样本序列）/ `quotes`（最新快照）/ `klines`（实时聚合），幂等键 |
+| 三源 failover | 主源腾讯 → 备1 新浪 → 备2 东财单只兜底；非空请求只接受完整、按请求顺序的结果；每 cycle 记录实际使用源 + 健康计数 |
+| 实时落库 | `ticks`（轮询样本序列）/ `quotes`（最新快照）/ `klines`（实时聚合），幂等键；单标的一轮写入使用数据库事务 |
 | kline 聚合 | 按 `Period`（1m/5m/…/1d）从快照累计量差分聚合，重启从已落库 bar seed 无缝续接 |
 | 协议推送 | `market_protocol` 的 `MarketMessage`（Quote/Tick/Kline/QuoteSnapshot），WS 断线自动重连，只发消息帧 |
-| 交易时段调度 | 东八区交易时段轮询，节假日排除（`holidays` 配置），非交易时段待机 + 每日保留清理 |
+| WS 可观测性 | 有界 best-effort 队列，暴露入队、发送、丢弃、失败、连接状态和队列深度；可选 `/metrics` |
+| 交易时段调度 | 东八区交易时段轮询，节假日排除（`holidays` 配置），非交易时段待机 + 每日收盘 finalize/retention；失败任务可重试 |
 
 ## 快速开始
 
@@ -150,6 +153,13 @@ cargo test --locked
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test pipeline_integration -- --ignored
 > ```
+
+## v0.3.0 说明
+
+- Pipeline 将单标的一轮 `tick`、`quote` 和 Kline 写入放在同一数据库事务中，提交成功后才推进内存状态。
+- 交易时段增加 orchestration 回归测试，覆盖午休、下午开盘、收盘任务和失败重试。
+- WS 明确采用 best-effort 交付：队列满载、socket 写失败或进程重启可能造成消息丢失；当前不提供 ACK、outbox 或断点重放。
+- 行情源批量结果必须完整且按请求顺序返回；空、部分、重复或错配结果会触发错误处理或 fallback。
 
 ## License
 
