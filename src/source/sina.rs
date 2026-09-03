@@ -13,6 +13,7 @@ use super::{
 use market_protocol::Symbol;
 use market_protocol::types::{Level, Quote, QuoteSnapshot};
 use reqwest::Client;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -80,7 +81,7 @@ impl SinaSource {
         let body = decode_gbk(&bytes);
         let parsed = parse_sina_with_snapshot(&body)?;
 
-        Ok(correlate_quote_data(symbols, parsed))
+        correlate_quote_data(symbols, parsed)
     }
 
     async fn fetch_quotes_inner(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
@@ -135,7 +136,7 @@ fn sina_code(code: &str) -> String {
 
 /// 解析新浪批量响应正文。
 ///
-/// 返回 `(代码, Quote)` 列表；响应中缺失的请求符号由调用方负责跳过。
+/// 返回 `(代码, Quote)` 列表；批量关联时由调用方校验请求标的是否完整。
 pub fn parse_sina(body: &str) -> Result<Vec<(String, Quote)>, SourceError> {
     Ok(parse_sina_with_snapshot(body)?
         .into_iter()
@@ -299,27 +300,33 @@ fn parse_component(s: &str, field: &str) -> Result<i32, SourceError> {
         .map_err(|_| SourceError::Parse(format!("{field}非法: {s}")))
 }
 
-/// 把解析结果按请求 `Symbol` 顺序关联；响应中缺失的符号直接跳过。
+/// 把解析结果按请求 `Symbol` 顺序关联；缺失或重复代码均拒绝，避免错绑行情。
 fn correlate_quote_data(
     symbols: &[Symbol],
     parsed: Vec<(String, Quote, QuoteSnapshot)>,
-) -> Vec<QuoteData> {
-    let by_code: std::collections::HashMap<String, QuoteData> = parsed
-        .into_iter()
-        .map(|(code, quote, snapshot)| {
-            (
-                code,
-                QuoteData {
-                    quote,
-                    snapshot: Some(snapshot),
-                },
-            )
-        })
-        .collect();
+) -> Result<Vec<QuoteData>, SourceError> {
+    let mut by_code = HashMap::new();
+    let mut seen = HashSet::new();
+    for (code, quote, snapshot) in parsed {
+        if !seen.insert(code.clone()) {
+            return Err(SourceError::Parse(format!("新浪响应重复代码: {code}")));
+        }
+        by_code.insert(
+            code,
+            QuoteData {
+                quote,
+                snapshot: Some(snapshot),
+            },
+        );
+    }
 
     symbols
         .iter()
-        .filter_map(|symbol| by_code.get(&symbol.code).cloned())
+        .map(|symbol| {
+            by_code.get(&symbol.code).cloned().ok_or_else(|| {
+                SourceError::Unavailable(format!("新浪响应缺少标的: {}", symbol.code))
+            })
+        })
         .collect()
 }
 
@@ -511,5 +518,82 @@ mod tests {
             .await
             .expect_err("500 should be transport error");
         assert!(matches!(err, SourceError::Transport(_)));
+    }
+
+    #[test]
+    fn duplicate_response_code_is_parse_error() {
+        let line = sina_line(
+            "sh560010",
+            "3.211",
+            "3.220",
+            "3.208",
+            "3.245",
+            "3.204",
+            "100",
+            "320",
+            "2026-08-28",
+            "15:34:58",
+        );
+        let parsed = parse_sina_with_snapshot(&format!("{line}\n{line}")).unwrap();
+        let symbols = [a_symbol("560010")];
+        assert!(matches!(
+            correlate_quote_data(&symbols, parsed),
+            Err(SourceError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn missing_response_code_is_unavailable() {
+        let line = sina_line(
+            "sh560010",
+            "3.211",
+            "3.220",
+            "3.208",
+            "3.245",
+            "3.204",
+            "100",
+            "320",
+            "2026-08-28",
+            "15:34:58",
+        );
+        let parsed = parse_sina_with_snapshot(&line).unwrap();
+        let symbols = [a_symbol("560010"), a_symbol("000001")];
+        assert!(matches!(
+            correlate_quote_data(&symbols, parsed),
+            Err(SourceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn response_order_is_correlated_to_request_order() {
+        let first = sina_line(
+            "sh560010",
+            "3.211",
+            "3.220",
+            "3.208",
+            "3.245",
+            "3.204",
+            "100",
+            "320",
+            "2026-08-28",
+            "15:34:58",
+        );
+        let second = sina_line(
+            "sz000001",
+            "10.10",
+            "10.00",
+            "10.50",
+            "10.60",
+            "9.90",
+            "100",
+            "1000",
+            "2026-08-28",
+            "09:30:00",
+        );
+        let parsed = parse_sina_with_snapshot(&format!("{second}\n{first}")).unwrap();
+        let symbols = [a_symbol("560010"), a_symbol("000001")];
+        let data = correlate_quote_data(&symbols, parsed).unwrap();
+        assert_eq!(data[0].quote.price, 3.208);
+        assert_eq!(data[1].quote.price, 10.50);
     }
 }

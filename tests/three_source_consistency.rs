@@ -6,9 +6,13 @@
 //! - 东财 f49 外盘解析后与腾讯外盘一致。
 
 use encoding_rs::GBK;
+use market_protocol::{Market, Symbol};
+use stock_a_spider::source::QuoteSource;
 use stock_a_spider::source::eastmoney::parse_eastmoney;
-use stock_a_spider::source::sina::{parse_sina, parse_sina_with_snapshot};
-use stock_a_spider::source::tencent::{parse_tencent, parse_tencent_with_snapshot};
+use stock_a_spider::source::sina::{SinaSource, parse_sina, parse_sina_with_snapshot};
+use stock_a_spider::source::tencent::{TencentSource, parse_tencent, parse_tencent_with_snapshot};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DAY_START: i64 = 1_787_846_400_000; // 2026-08-28 00:00:00 +08:00
 
@@ -88,4 +92,47 @@ fn tencent_and_sina_book_snapshots_have_five_levels_and_matching_volumes() {
     assert!(t_snapshot.asks.iter().all(|level| level.price > 0.0));
     assert!(s_snapshot.bids.iter().all(|level| level.price > 0.0));
     assert!(s_snapshot.asks.iter().all(|level| level.price > 0.0));
+}
+
+#[tokio::test]
+async fn public_batch_sources_reject_duplicate_codes() {
+    let t_mock = MockServer::start().await;
+    let t_fixture = include_bytes!("fixtures/tencent_560010.gbk");
+    let mut t_body = t_fixture.to_vec();
+    t_body.push(b'\n');
+    t_body.extend_from_slice(t_fixture);
+    Mock::given(method("GET"))
+        .and(path("/q=sh560010"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(t_body, "text/plain"))
+        .mount(&t_mock)
+        .await;
+    let t_source = TencentSource::new(t_mock.uri());
+    let t_error = t_source
+        .fetch_quotes(&[Symbol::new(Market::A, "560010")])
+        .await
+        .expect_err("Tencent duplicate code must fail");
+    assert!(matches!(
+        t_error,
+        stock_a_spider::source::SourceError::Parse(_)
+    ));
+
+    let s_mock = MockServer::start().await;
+    let s_fixture = include_bytes!("fixtures/sina_560010.gbk");
+    let mut s_body = s_fixture.to_vec();
+    s_body.push(b'\n');
+    s_body.extend_from_slice(s_fixture);
+    Mock::given(method("GET"))
+        .and(path("/list=sh560010"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(s_body, "text/plain"))
+        .mount(&s_mock)
+        .await;
+    let s_source = SinaSource::new(s_mock.uri());
+    let s_error = s_source
+        .fetch_quotes(&[Symbol::new(Market::A, "560010")])
+        .await
+        .expect_err("Sina duplicate code must fail");
+    assert!(matches!(
+        s_error,
+        stock_a_spider::source::SourceError::Parse(_)
+    ));
 }

@@ -4,7 +4,7 @@
 
 use market_protocol::types::{Kline, Period, Quote, Tick};
 use market_protocol::{Market, Symbol};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnection, PgPoolOptions};
 use sqlx::{PgPool, Row};
 
 /// 数据库封装。
@@ -64,6 +64,33 @@ impl Db {
         Ok(Self { pool })
     }
 
+    /// 创建连接到指定 schema 的连接池，供隔离集成测试使用。
+    ///
+    /// `search_path` 在每条连接建立时设置，避免连接池中的新连接回到 `public`。
+    pub async fn connect_in_schema(dsn: &str, schema: &str) -> Result<Self, sqlx::Error> {
+        let schema = quote_identifier(schema);
+        let search_path = format!("{schema}, public");
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .after_connect(move |conn, _meta| {
+                let schema = schema.clone();
+                let search_path = search_path.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
+                        .execute(&mut *conn)
+                        .await?;
+                    sqlx::query("SELECT set_config('search_path', $1, false)")
+                        .bind(search_path)
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(dsn)
+            .await?;
+        Ok(Self { pool })
+    }
+
     /// 返回底层连接池，便于需要事务/自定义查询的调用方。
     pub fn pool(&self) -> &PgPool {
         &self.pool
@@ -98,89 +125,41 @@ impl Db {
 
     /// 幂等写入 tick：同一样本重复落库行数不变。
     pub async fn insert_tick(&self, symbol: &Symbol, tick: &Tick) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO ticks (market, code, ts, serial, price, volume) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (market, code, ts, serial) DO NOTHING",
-        )
-        .bind(market_to_str(symbol.market))
-        .bind(&symbol.code)
-        .bind(tick.ts)
-        .bind(tick.serial)
-        .bind(tick.price)
-        .bind(tick.volume)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut conn = self.pool.acquire().await?;
+        insert_tick_with_conn(&mut conn, symbol, tick).await
     }
 
     /// 最新快照覆盖写入：`quotes` 每标的单行。
     pub async fn upsert_quote(&self, symbol: &Symbol, quote: &Quote) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO quotes \
-               (market, code, ts, price, open, high, low, pre_close, volume, amount, in_vol, out_vol) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-             ON CONFLICT (market, code) DO UPDATE SET \
-               ts = EXCLUDED.ts, \
-               price = EXCLUDED.price, \
-               open = EXCLUDED.open, \
-               high = EXCLUDED.high, \
-               low = EXCLUDED.low, \
-               pre_close = EXCLUDED.pre_close, \
-               volume = EXCLUDED.volume, \
-               amount = EXCLUDED.amount, \
-               in_vol = EXCLUDED.in_vol, \
-               out_vol = EXCLUDED.out_vol, \
-               updated_at = now()",
-        )
-        .bind(market_to_str(symbol.market))
-        .bind(&symbol.code)
-        .bind(quote.ts)
-        .bind(quote.price)
-        .bind(quote.open)
-        .bind(quote.high)
-        .bind(quote.low)
-        .bind(quote.pre_close)
-        .bind(quote.volume)
-        .bind(quote.amount)
-        .bind(quote.in_vol)
-        .bind(quote.out_vol)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut conn = self.pool.acquire().await?;
+        upsert_quote_with_conn(&mut conn, symbol, quote).await
     }
 
     /// 幂等写 kline：重复 finalize 覆盖同一 bar。
     pub async fn upsert_kline(&self, symbol: &Symbol, kline: &Kline) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO klines \
-               (market, code, period, ts, open, high, low, close, volume, amount, turnover, pre_close) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-             ON CONFLICT (market, code, period, ts) DO UPDATE SET \
-               open = EXCLUDED.open, \
-               high = EXCLUDED.high, \
-               low = EXCLUDED.low, \
-               close = EXCLUDED.close, \
-               volume = EXCLUDED.volume, \
-               amount = EXCLUDED.amount, \
-               turnover = EXCLUDED.turnover, \
-               pre_close = EXCLUDED.pre_close",
-        )
-        .bind(market_to_str(symbol.market))
-        .bind(&symbol.code)
-        .bind(period_to_str(kline.period))
-        .bind(kline.ts)
-        .bind(kline.open)
-        .bind(kline.high)
-        .bind(kline.low)
-        .bind(kline.close)
-        .bind(kline.volume)
-        .bind(kline.amount)
-        .bind(kline.turnover)
-        .bind(kline.pre_close)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let mut conn = self.pool.acquire().await?;
+        upsert_kline_with_conn(&mut conn, symbol, kline).await
+    }
+
+    /// 原子持久化单个标的一轮行情及其 K 线状态。
+    pub async fn persist_cycle(
+        &self,
+        symbol: &Symbol,
+        tick: &Tick,
+        quote: &Quote,
+        finalized_klines: &[Kline],
+        active_klines: &[Kline],
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        insert_tick_with_conn(&mut tx, symbol, tick).await?;
+        upsert_quote_with_conn(&mut tx, symbol, quote).await?;
+        for kline in finalized_klines {
+            upsert_kline_with_conn(&mut tx, symbol, kline).await?;
+        }
+        for kline in active_klines {
+            upsert_kline_with_conn(&mut tx, symbol, kline).await?;
+        }
+        tx.commit().await
     }
 
     /// 最新一条 quote（重启时恢复 tick 累计量差分基线）。
@@ -315,6 +294,106 @@ impl Db {
             klines_deleted,
         })
     }
+}
+
+async fn insert_tick_with_conn(
+    conn: &mut PgConnection,
+    symbol: &Symbol,
+    tick: &Tick,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO ticks (market, code, ts, serial, price, volume) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (market, code, ts, serial) DO NOTHING",
+    )
+    .bind(market_to_str(symbol.market))
+    .bind(&symbol.code)
+    .bind(tick.ts)
+    .bind(tick.serial)
+    .bind(tick.price)
+    .bind(tick.volume)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn upsert_quote_with_conn(
+    conn: &mut PgConnection,
+    symbol: &Symbol,
+    quote: &Quote,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO quotes \
+           (market, code, ts, price, open, high, low, pre_close, volume, amount, in_vol, out_vol) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+         ON CONFLICT (market, code) DO UPDATE SET \
+           ts = EXCLUDED.ts, \
+           price = EXCLUDED.price, \
+           open = EXCLUDED.open, \
+           high = EXCLUDED.high, \
+           low = EXCLUDED.low, \
+           pre_close = EXCLUDED.pre_close, \
+           volume = EXCLUDED.volume, \
+           amount = EXCLUDED.amount, \
+           in_vol = EXCLUDED.in_vol, \
+           out_vol = EXCLUDED.out_vol, \
+           updated_at = now()",
+    )
+    .bind(market_to_str(symbol.market))
+    .bind(&symbol.code)
+    .bind(quote.ts)
+    .bind(quote.price)
+    .bind(quote.open)
+    .bind(quote.high)
+    .bind(quote.low)
+    .bind(quote.pre_close)
+    .bind(quote.volume)
+    .bind(quote.amount)
+    .bind(quote.in_vol)
+    .bind(quote.out_vol)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn upsert_kline_with_conn(
+    conn: &mut PgConnection,
+    symbol: &Symbol,
+    kline: &Kline,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO klines \
+           (market, code, period, ts, open, high, low, close, volume, amount, turnover, pre_close) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+         ON CONFLICT (market, code, period, ts) DO UPDATE SET \
+           open = EXCLUDED.open, \
+           high = EXCLUDED.high, \
+           low = EXCLUDED.low, \
+           close = EXCLUDED.close, \
+           volume = EXCLUDED.volume, \
+           amount = EXCLUDED.amount, \
+           turnover = EXCLUDED.turnover, \
+           pre_close = EXCLUDED.pre_close",
+    )
+    .bind(market_to_str(symbol.market))
+    .bind(&symbol.code)
+    .bind(period_to_str(kline.period))
+    .bind(kline.ts)
+    .bind(kline.open)
+    .bind(kline.high)
+    .bind(kline.low)
+    .bind(kline.close)
+    .bind(kline.volume)
+    .bind(kline.amount)
+    .bind(kline.turnover)
+    .bind(kline.pre_close)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+fn quote_identifier(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 /// 市场转为表内稳定字符串。

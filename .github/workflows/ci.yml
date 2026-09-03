@@ -43,3 +43,40 @@ jobs:
 
       - name: Build docs
         run: cargo doc --locked --no-deps
+
+  postgres-integration:
+    name: PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/stock_a_spider_test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: stock_a_spider_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stock_a_spider_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: PostgreSQL integration tests
+        run: cargo test --locked --test db_integration -- --ignored --test-threads=1
+
+      - name: Pipeline integration test
+        run: cargo test --locked --test pipeline_integration -- --ignored --test-threads=1

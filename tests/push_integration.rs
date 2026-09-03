@@ -114,6 +114,8 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
     }
     assert_eq!(health.enqueued(), 4);
     assert_eq!(health.sent(), 4);
+    assert_eq!(health.failed(), 0);
+    assert_eq!(health.connect_failures(), 0);
     assert_eq!(health.dropped(), 0);
 
     assert_eq!(texts.len(), 4);
@@ -240,6 +242,9 @@ async fn reconnect_continues_serial_without_reset() {
         .expect("second frame timeout")
         .expect("mock ws server panicked");
     assert_eq!(tick_serial(&second), 2);
+    assert_eq!(health.failed(), 0);
+    assert_eq!(health.connect_failures(), 0);
+    assert!(health.read_failures() >= 1);
 }
 
 fn tick_serial(text: &str) -> i64 {

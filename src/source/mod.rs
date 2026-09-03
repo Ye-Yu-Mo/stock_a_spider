@@ -4,7 +4,7 @@
 //!
 //! | 优先级 | 源 | 格式 | 说明 |
 //! |---|---|---|---|
-//! | 主 | 腾讯 `qt.gtimg.cn` | GBK 文本，`~` 分隔，批量 | md_monitor 已验证 |
+//! | 主 | 腾讯 `qt.gtimg.cn` | GBK 文本，`~` 分隔，批量 | 由 `tests/fixtures/` 与 source 测试固化 |
 //! | 备 1 | 新浪 `hq.sinajs.cn` | GBK 文本，`,` 分隔，批量 | 解析架构 90% 复用；需 `Referer` |
 //! | 备 2 | 东财 push2 `/stock/get` | JSON，**单只** | 批量不稳，仅兜底 |
 //!
@@ -18,8 +18,9 @@
 //! - 源顺序可能配置化，`Box<dyn>` 天然支持；
 //! - 换源只换实现、不换消费方。
 //!
-//! fallback 链语义（M2）：任何 `SourceError` 变体都会切换源；
-//! `Ok`（含空/部分数据）不切换。每个 cycle 记录实际使用的源。
+//! fallback 链语义（M2）：任何 `SourceError` 变体都会切换源；只有满足批量契约的完整
+//! `Ok` 才停止切换。非空请求的结果必须每项恰好一条、顺序与请求一致；空/部分结果
+//! 视为 `Unavailable`。空请求直接返回空结果，不触发网络请求。
 //!
 //! `QuoteSource` 定义为**批量**接口，东财实现内部按单只循环请求——
 //! fallback 在批量层面切换，不在单只混搭。
@@ -76,6 +77,11 @@ pub enum SourceError {
 
 /// 行情源：批量拉取多个标的最新行情。
 ///
+/// 空请求必须返回 `Ok(Vec::new())` 且不发请求。非空请求成功时，返回值必须包含每个
+/// 请求标的恰好一条行情，并严格保持请求顺序；缺失/部分/无匹配结果应返回
+/// `SourceError::Unavailable`，不要返回 partial `Ok`。停牌标的只要返回对应记录，
+/// 空值或 `-` 按源实现的数值容错规则处理。
+///
 /// 返回 boxed future 以保持对象安全，使 fallback 链可用 `Box<dyn QuoteSource>`。
 pub trait QuoteSource: Send + Sync {
     /// 源标识，用于健康观测。
@@ -88,9 +94,9 @@ pub trait QuoteSource: Send + Sync {
 
     /// 批量拉取成交与盘口快照。
     ///
-    /// 默认实现把旧行情源返回的 `Quote` 包装为无盘口记录，保证已有的
-    /// `QuoteSource` 实现无需修改即可继续工作。提供盘口的源应覆盖此方法，
-    /// 以便在一次 HTTP 请求中同时解析两类数据。
+    /// 默认实现把旧行情源返回的完整、有序 `Quote` 包装为无盘口记录，保证已有的
+    /// `QuoteSource` 实现无需修改即可继续工作。提供盘口的源应覆盖此方法，以便在
+    /// 一次 HTTP 请求中同时解析两类数据；其顺序和完整性契约与 `fetch_quotes` 相同。
     fn fetch_quote_data(
         &self,
         symbols: &[Symbol],

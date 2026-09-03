@@ -16,10 +16,9 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 东财 push2        ─┘            └───────→ webserver（market_protocol WS）
 ```
 
-- **拉取**：`FallbackChain` 顺序尝试三源，只有 transport/parse 错误才切换，业务级
-  空数据不切换。
+- **拉取**：`FallbackChain` 按顺序尝试三源；非空请求只有完整且按请求顺序的结果才算成功。`SourceError`、空/部分结果和无匹配结果会切换到下一源；空请求直接返回空数据。停牌记录只要存在对应标的仍算成功，空值按源规则归零。
 - **落库**：先落库成功再推送；幂等 upsert，重连/重推/重启都不产生重复行。
-- **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline` / `QuoteSnapshot`，盘口只推送不落库，使用有界非阻塞队列，断线指数退避重连。`send()` 成功仅代表入队，不代表下游 ACK；可靠 outbox/ACK/断点重放尚未实现。
+- **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline` / `QuoteSnapshot`，盘口只推送不落库，使用有界非阻塞队列，断线指数退避重连。本项目明确采用 **best-effort**：`enqueued` 只代表进入内存队列，`sent` 只代表 writer 成功写入 socket，不代表下游 ACK；队列满或 writer 停止计入 `dropped`，已入队消息序列化/写 socket 失败计入 `failed`，连接建立和读取错误单独计数。可靠 outbox/ACK/断点重放尚未实现。
 - **调度**：交易时段（09:30–11:30、13:00–15:00，东八区）内按轮询周期拉取，非交易
   时段待机。
 
@@ -57,6 +56,8 @@ cp config.toml.example config.toml
 | `SPIDER_PSQL_DSN` | `psql.dsn` |
 | `SPIDER_WS_URL` | `push.ws_url` |
 | `SPIDER_POLL_INTERVAL_SECS` | `poll_interval_secs` |
+| `SPIDER_PUSH_QUEUE_CAPACITY` | `push.queue_capacity` |
+| `SPIDER_PUSH_METRICS_BIND` | `push.metrics_bind` |
 
 ### 3. 运行
 
@@ -80,12 +81,32 @@ cargo run
 | `keep_ticks_days` / `keep_klines_days` | 30 / 365 | 保留策略窗口 |
 | `[psql].dsn` | `postgres://postgres:postgres@localhost:5432/stock_a_spider` | psql 连接串 |
 | `[push].ws_url` | `ws://127.0.0.1:8080/ws` | webserver WS 地址 |
+| `[push].queue_capacity` | `1024` | 有界内存队列容量；实际容量至少为 1 |
+| `[push].metrics_bind` | 空（不监听） | 可选 metrics 地址，建议 `127.0.0.1:9090` |
+
+### WS metrics
+
+配置 `[push].metrics_bind` 后，spider 提供 `GET /metrics` Prometheus-compatible endpoint；默认不监听端口。当前只暴露 WS 推送指标：
+
+| 指标 | 类型 | 语义 |
+|---|---|---|
+| `spider_push_enqueued_total` | counter | 成功进入有界内存队列的消息数 |
+| `spider_push_sent_total` | counter | writer 成功写入 socket 的消息数，不代表 ACK |
+| `spider_push_dropped_total` | counter | 队列满或 writer 停止而未入队的消息数 |
+| `spider_push_failed_total` | counter | 已入队消息序列化或 socket 写失败数 |
+| `spider_push_connect_failures_total` | counter | WebSocket 建连失败数 |
+| `spider_push_read_failures_total` | counter | WebSocket 读取错误或对端关闭数 |
+| `spider_push_reconnects_total` | counter | 成功连接次数，包含首次连接 |
+| `spider_push_queue_capacity` / `spider_push_queue_depth` | gauge | 队列容量与当前采样深度 |
+| `spider_push_connected` | gauge | 当前连接状态，1 为已连接，0 为未连接 |
+
+建议告警：`dropped_total` 或 `failed_total` 在 5 分钟内增长、`connected == 0` 持续 2 分钟、队列深度/容量持续超过 80%。这些指标是非事务性采样，且不提供下游 ACK。
 
 ## 数据源
 
 | 优先级 | 源 | 格式 | 说明 |
 |---|---|---|---|
-| 主 | 腾讯 `qt.gtimg.cn` | GBK，`~` 分隔，批量 | md_monitor 已验证 |
+| 主 | 腾讯 `qt.gtimg.cn` | GBK，`~` 分隔，批量 | 由 `tests/fixtures/` 与 source 测试固化 |
 | 备 1 | 新浪 `hq.sinajs.cn` | GBK，`,` 分隔，批量 | 需 `Referer` |
 | 备 2 | 东财 `push2.eastmoney.com` | JSON，单只 | 仅兜底 |
 
@@ -107,6 +128,7 @@ src/
 ├── db.rs              # psql 迁移 / 幂等写入 / 保留策略
 ├── kline.rs           # kline 聚合器
 ├── push.rs            # market_protocol WS 推送
+├── metrics.rs         # 可选 Prometheus-compatible 推送指标
 ├── pipeline.rs        # 拉取 → 落库 → 聚合 → 推送 主管道
 ├── scheduler.rs       # 交易时段调度
 └── main.rs            # 二进制入口
@@ -120,12 +142,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-> 需 psql 的集成测试（`tests/db_integration.rs`）默认 `#[ignore]`，运行时需
-> `TEST_DATABASE_URL`（或 `DATABASE_URL`）指向可写数据库：
+> 需 PostgreSQL 的集成测试（`tests/db_integration.rs` 与 `tests/pipeline_integration.rs`）默认 `#[ignore]`，运行时必须通过 `TEST_DATABASE_URL` 指向可丢弃的测试数据库；不会回退到 `DATABASE_URL` 或生产默认 DSN：
 >
 > ```bash
-> TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider \
->   cargo test --test db_integration -- --ignored
+> TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
+>   cargo test --locked --test db_integration -- --ignored
+> TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
+>   cargo test --locked --test pipeline_integration -- --ignored
 > ```
 
 ## License

@@ -1,11 +1,10 @@
 //! 顺序 failover 链 + 源健康观测。
 //!
-//! 规则：按序尝试每个源，任何 `SourceError` 都切换；`Ok`（含空/部分数据）
-//! 不切换。每个 cycle 用原子计数记录每源成功/失败，并用 tracing 落日志。
+//! 规则：空请求直接成功；非空请求只有完整、按请求顺序的 batch 才成功，数量不符按
+//! `Unavailable` 处理并切换；任何其他 `SourceError` 也会切换。每个 cycle 用原子计数
+//! 记录每源成功/失败，并用 tracing 落日志。
 //!
-//! 预定义 M3 Prometheus 暴露契约（本阶段不引 `prometheus` crate）：
-//! `spider_source_cycles_total{source, result="ok"|"error"}`、
-//! `spider_fallback_switches_total`。
+//! 源级 Prometheus 指标名称仍作为后续扩展契约保留；当前 `/metrics` 只暴露 WS 推送指标。
 
 use super::{QuoteData, QuoteSource, SourceError};
 use market_protocol::Symbol;
@@ -93,14 +92,17 @@ impl FallbackChain {
         Arc::clone(&self.health)
     }
 
-    /// 按序拉取：成功立即返回；任何错误切换到下一源；全失败返回最后一个错误。
+    /// 按序拉取：空请求直接成功；非空请求只有完整 batch 才停止切换。
     pub async fn fetch_quotes(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
-        let mut last_err = None;
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
 
+        let mut last_err = None;
         for source in &self.sources {
             let name = source.name();
             match source.fetch_quotes(symbols).await {
-                Ok(quotes) => {
+                Ok(quotes) if quotes.len() == symbols.len() => {
                     self.health.record_ok(name);
                     tracing::info!(
                         source = name,
@@ -109,6 +111,21 @@ impl FallbackChain {
                         "行情源拉取成功"
                     );
                     return Ok(quotes);
+                }
+                Ok(quotes) => {
+                    let err = SourceError::Unavailable(format!(
+                        "{name} 返回数量不完整: got {}, want {}",
+                        quotes.len(),
+                        symbols.len()
+                    ));
+                    self.health.record_err(name, &err);
+                    tracing::warn!(
+                        source = name,
+                        result = "error",
+                        error = %err,
+                        "行情源批量结果不完整，切换到下一源"
+                    );
+                    last_err = Some(err);
                 }
                 Err(err) => {
                     self.health.record_err(name, &err);
@@ -128,17 +145,20 @@ impl FallbackChain {
         }))
     }
 
-    /// 按序拉取成交与盘口快照，保证两者来自同一个成功源。
+    /// 按序拉取成交与盘口快照，完整 batch 才停止切换。
     pub async fn fetch_quote_data(
         &self,
         symbols: &[Symbol],
     ) -> Result<Vec<QuoteData>, SourceError> {
-        let mut last_err = None;
+        if symbols.is_empty() {
+            return Ok(Vec::new());
+        }
 
+        let mut last_err = None;
         for source in &self.sources {
             let name = source.name();
             match source.fetch_quote_data(symbols).await {
-                Ok(data) => {
+                Ok(data) if data.len() == symbols.len() => {
                     self.health.record_ok(name);
                     tracing::info!(
                         source = name,
@@ -147,6 +167,21 @@ impl FallbackChain {
                         "行情源拉取成功"
                     );
                     return Ok(data);
+                }
+                Ok(data) => {
+                    let err = SourceError::Unavailable(format!(
+                        "{name} 返回数量不完整: got {}, want {}",
+                        data.len(),
+                        symbols.len()
+                    ));
+                    self.health.record_err(name, &err);
+                    tracing::warn!(
+                        source = name,
+                        result = "error",
+                        error = %err,
+                        "行情源批量结果不完整，切换到下一源"
+                    );
+                    last_err = Some(err);
                 }
                 Err(err) => {
                     self.health.record_err(name, &err);
@@ -270,7 +305,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_source_ok_empty_does_not_switch() {
+    async fn first_source_empty_is_incomplete_and_switches() {
         let chain = FallbackChain::new(vec![
             Box::new(MockSource {
                 name: "tencent",
@@ -283,11 +318,33 @@ mod tests {
         ]);
 
         let quotes = chain.fetch_quotes(&[a_symbol()]).await.unwrap();
-        assert!(quotes.is_empty());
+        assert_eq!(quotes, vec![quote()]);
 
         let health = chain.health();
-        assert_eq!(health.ok_cycles("tencent"), 1);
-        assert_eq!(health.ok_cycles("sina"), 0);
+        assert_eq!(health.err_cycles("tencent"), 1);
+        assert_eq!(health.ok_cycles("sina"), 1);
+    }
+
+    #[tokio::test]
+    async fn partial_source_result_switches_to_complete_source() {
+        let mut second_quote = quote();
+        second_quote.price = 4.0;
+        let symbols = [a_symbol(), Symbol::new(Market::A, "000001")];
+        let chain = FallbackChain::new(vec![
+            Box::new(MockSource {
+                name: "tencent",
+                result: Ok(vec![quote()]),
+            }),
+            Box::new(MockSource {
+                name: "sina",
+                result: Ok(vec![quote(), second_quote.clone()]),
+            }),
+        ]);
+
+        let quotes = chain.fetch_quotes(&symbols).await.unwrap();
+        assert_eq!(quotes, vec![quote(), second_quote]);
+        assert_eq!(chain.health().err_cycles("tencent"), 1);
+        assert_eq!(chain.health().ok_cycles("sina"), 1);
     }
 
     #[tokio::test]
@@ -396,5 +453,6 @@ mod tests {
         let chain = FallbackChain::new(Vec::new());
         let err = chain.fetch_quotes(&[a_symbol()]).await.expect_err("empty");
         assert!(matches!(err, SourceError::Unavailable(_)));
+        assert!(chain.fetch_quotes(&[]).await.unwrap().is_empty());
     }
 }

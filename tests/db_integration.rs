@@ -4,49 +4,22 @@
 
 use market_protocol::types::{Kline, Period, Quote, Tick};
 use market_protocol::{Market, Symbol};
-use std::env;
-use std::sync::OnceLock;
-use stock_a_spider::db::Db;
-use tokio::sync::Mutex;
 
-fn dsn() -> String {
-    env::var("TEST_DATABASE_URL")
-        .or_else(|_| env::var("DATABASE_URL"))
-        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/stock_a_spider".into())
-}
-
-fn test_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
+mod support;
+use support::TestDb;
 
 fn symbol(code: &str) -> Symbol {
     Symbol::new(Market::A, code)
 }
 
-async fn cleanup_symbol(db: &Db, symbol: &Symbol) {
-    for table in ["ticks", "quotes", "klines", "symbols"] {
-        sqlx::query(&format!(
-            "DELETE FROM {table} WHERE market = $1 AND code = $2"
-        ))
-        .bind("A")
-        .bind(&symbol.code)
-        .execute(db.pool())
-        .await
-        .expect("cleanup test fixture");
-    }
-}
-
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
 async fn migration_is_idempotent_and_writes_are_idempotent() {
-    let _guard = test_lock().lock().await;
-    let db = Db::connect(&dsn()).await.expect("connect db");
-    db.migrate().await.expect("first migrate");
+    let test_db = TestDb::connect().await;
+    let db = &test_db.db;
     db.migrate().await.expect("second migrate should be no-op");
 
     let test_symbol = symbol("560010");
-    cleanup_symbol(&db, &test_symbol).await;
 
     db.upsert_symbol(&test_symbol).await.unwrap();
 
@@ -123,17 +96,15 @@ async fn migration_is_idempotent_and_writes_are_idempotent() {
     .await
     .unwrap();
     assert_eq!(rows, 1);
-    cleanup_symbol(&db, &test_symbol).await;
+    test_db.cleanup().await;
 }
 
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
 async fn retention_deletes_only_old_rows() {
-    let _guard = test_lock().lock().await;
-    let db = Db::connect(&dsn()).await.expect("connect db");
-    db.migrate().await.unwrap();
+    let test_db = TestDb::connect().await;
+    let db = &test_db.db;
     let test_symbol = symbol("560011");
-    cleanup_symbol(&db, &test_symbol).await;
 
     let now = 1_787_880_600_000_i64;
     let old = now - 40 * 86_400_000;
@@ -176,5 +147,5 @@ async fn retention_deletes_only_old_rows() {
             .await
             .unwrap();
     assert_eq!(remaining, 1);
-    cleanup_symbol(&db, &test_symbol).await;
+    test_db.cleanup().await;
 }

@@ -29,9 +29,9 @@ pub struct CycleStats {
     pub ticks: usize,
     pub klines: usize,
     pub snapshots: usize,
-    /// 兼容字段：相关消息成功进入 WS 内存队列，不代表对端已收到。
+    /// 兼容字段：本轮每个有行情标的的相关消息都成功进入 WS 内存队列；不代表 socket 写入或对端 ACK。
     pub pushed: usize,
-    /// 兼容字段：相关消息未能进入 WS 内存队列。
+    /// 兼容字段：本轮每个有行情标的至少有一条相关消息未能进入 WS 内存队列。
     pub push_failed: usize,
 }
 
@@ -186,7 +186,7 @@ impl Pipeline {
         }
 
         let data = self.chain.fetch_quote_data(&symbols).await?;
-        let paired = self.pair_quote_data_with_symbols(&symbols, data).await?;
+        let paired = Self::pair_quote_data_with_symbols(&symbols, data)?;
 
         let mut stats = CycleStats::default();
         for (symbol, data) in paired {
@@ -205,18 +205,12 @@ impl Pipeline {
                 serial,
             };
 
-            // 先落库成功再推送。
-            self.db.insert_tick(&symbol, &tick).await?;
-            self.db.upsert_quote(&symbol, &quote).await?;
-
             let klines = candidate_aggregator.feed(&symbol, &quote);
-            for kline in &klines {
-                self.db.upsert_kline(&symbol, kline).await?;
-            }
-            // write-through：把当前 in-progress bar 也幂等落库，保证重启/收盘不丢。
-            for kline in candidate_aggregator.active_klines_for_symbol(&symbol) {
-                self.db.upsert_kline(&symbol, &kline).await?;
-            }
+            let active_klines = candidate_aggregator.active_klines_for_symbol(&symbol);
+            // 所有本轮数据库写入在同一事务中完成，成功后才推送。
+            self.db
+                .persist_cycle(&symbol, &tick, &quote, &klines, &active_klines)
+                .await?;
 
             // 所有数据库写入成功后才提交内存状态；失败时候选状态随本轮丢弃。
             self.aggregator = candidate_aggregator;
@@ -259,27 +253,19 @@ impl Pipeline {
         Ok(stats)
     }
 
-    /// 批量返回与输入数量不一致时（个别标的缺失），退化为逐只拉取以保证 symbol 映射正确。
-    async fn pair_quote_data_with_symbols(
-        &self,
+    /// 只接受完整 batch；部分结果不能在没有 symbol 身份的情况下安全配对。
+    fn pair_quote_data_with_symbols(
         symbols: &[Symbol],
         data: Vec<QuoteData>,
     ) -> Result<Vec<(Symbol, QuoteData)>, PipelineError> {
-        if data.len() == symbols.len() {
-            return Ok(symbols.iter().cloned().zip(data).collect());
+        if data.len() != symbols.len() {
+            return Err(PipelineError::Source(SourceError::Unavailable(format!(
+                "行情源批量结果不完整: got {}, want {}",
+                data.len(),
+                symbols.len()
+            ))));
         }
-
-        let mut paired = Vec::new();
-        for symbol in symbols {
-            let mut one = self
-                .chain
-                .fetch_quote_data(std::slice::from_ref(symbol))
-                .await?;
-            if let Some(data) = one.pop() {
-                paired.push((symbol.clone(), data));
-            }
-        }
-        Ok(paired)
+        Ok(symbols.iter().cloned().zip(data).collect())
     }
 }
 
@@ -336,5 +322,46 @@ mod tests {
         assert_eq!(tracker.delta(&s, day, 1_500.0), 500.0);
         // 累计量回退/重置时同样取 0，避免虚增。
         assert_eq!(tracker.delta(&s, day, 1_200.0), 0.0);
+    }
+
+    #[test]
+    fn pairing_requires_complete_batch_and_preserves_input_order() {
+        let symbols = [
+            Symbol::new(Market::A, "560010"),
+            Symbol::new(Market::A, "000001"),
+        ];
+        let quote = |price| market_protocol::types::Quote {
+            ts: 1,
+            price,
+            open: price,
+            high: price,
+            low: price,
+            pre_close: price,
+            volume: 0.0,
+            amount: 0.0,
+            in_vol: None,
+            out_vol: None,
+        };
+        let data = vec![
+            QuoteData {
+                quote: quote(3.2),
+                snapshot: None,
+            },
+            QuoteData {
+                quote: quote(10.5),
+                snapshot: None,
+            },
+        ];
+        let paired = Pipeline::pair_quote_data_with_symbols(&symbols, data).unwrap();
+        assert_eq!(paired[0].0, symbols[0]);
+        assert_eq!(paired[0].1.quote.price, 3.2);
+        assert_eq!(paired[1].0, symbols[1]);
+        assert_eq!(paired[1].1.quote.price, 10.5);
+
+        let err = Pipeline::pair_quote_data_with_symbols(&symbols, vec![]).unwrap_err();
+        assert!(matches!(
+            err,
+            PipelineError::Source(SourceError::Unavailable(_))
+        ));
     }
 }

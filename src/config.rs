@@ -81,6 +81,10 @@ impl Default for ReconnectBackoff {
 pub struct PushConfig {
     pub ws_url: String,
     pub reconnect_backoff: ReconnectBackoff,
+    /// 有界 WS 队列容量，0 会在 PushClient 中折算为 1。
+    pub queue_capacity: usize,
+    /// 可选 Prometheus-compatible metrics 监听地址。
+    pub metrics_bind: Option<String>,
 }
 
 impl Default for PushConfig {
@@ -88,6 +92,8 @@ impl Default for PushConfig {
         Self {
             ws_url: "ws://127.0.0.1:8080/ws".into(),
             reconnect_backoff: ReconnectBackoff::default(),
+            queue_capacity: 1024,
+            metrics_bind: None,
         }
     }
 }
@@ -133,8 +139,8 @@ impl Default for Config {
 
 impl Config {
     /// 从 `config.toml` 加载；文件不存在时用缺省值。
-    /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_WS_URL`、`SPIDER_POLL_INTERVAL_SECS`
-    /// 优先于配置文件。
+    /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_WS_URL`、`SPIDER_POLL_INTERVAL_SECS`、
+    /// `SPIDER_PUSH_QUEUE_CAPACITY`、`SPIDER_PUSH_METRICS_BIND` 优先于配置文件。
     pub fn load() -> Result<Self, ConfigError> {
         let path = env::var("SPIDER_CONFIG").unwrap_or_else(|_| "config.toml".into());
         Self::load_from_path(&path)
@@ -163,6 +169,17 @@ impl Config {
                 .parse()
                 .map_err(|e| ConfigError::Env(format!("SPIDER_POLL_INTERVAL_SECS 非法: {e}")))?;
         }
+        if let Ok(v) = env::var("SPIDER_PUSH_QUEUE_CAPACITY") {
+            self.push.queue_capacity = v
+                .parse()
+                .map_err(|e| ConfigError::Env(format!("SPIDER_PUSH_QUEUE_CAPACITY 非法: {e}")))?;
+        }
+        if let Ok(v) = env::var("SPIDER_PUSH_METRICS_BIND") {
+            if v.trim().is_empty() {
+                return Err(ConfigError::Env("SPIDER_PUSH_METRICS_BIND 不能为空".into()));
+            }
+            self.push.metrics_bind = Some(v);
+        }
         Ok(())
     }
 }
@@ -179,6 +196,8 @@ mod tests {
         assert_eq!(cfg.periods, vec![Period::M1, Period::M5, Period::D1]);
         assert_eq!(cfg.keep_ticks_days, 30);
         assert_eq!(cfg.keep_klines_days, 365);
+        assert_eq!(cfg.push.queue_capacity, 1024);
+        assert_eq!(cfg.push.metrics_bind, None);
         assert!(cfg.holidays.is_empty());
         assert!(cfg.watchlist.is_empty());
     }
@@ -204,6 +223,8 @@ dsn = "postgres://u:p@localhost/db"
 
 [push]
 ws_url = "ws://127.0.0.1:9000/ws"
+queue_capacity = 16
+metrics_bind = "127.0.0.1:9090"
 reconnect_backoff = { initial_secs = 2, max_secs = 30, factor = 3.0 }
 
 [trading_hours]
@@ -225,6 +246,8 @@ afternoon_close = "15:00:00"
         assert_eq!(cfg.periods, vec![Period::M1, Period::M5]);
         assert_eq!(cfg.psql.dsn, "postgres://u:p@localhost/db");
         assert_eq!(cfg.push.ws_url, "ws://127.0.0.1:9000/ws");
+        assert_eq!(cfg.push.queue_capacity, 16);
+        assert_eq!(cfg.push.metrics_bind.as_deref(), Some("127.0.0.1:9090"));
         assert_eq!(cfg.push.reconnect_backoff.initial_secs, 2);
         assert_eq!(
             cfg.holidays,

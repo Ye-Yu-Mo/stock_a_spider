@@ -1,5 +1,7 @@
 # stock_a_spider M3 配置样例。
-# 复制为 config.toml 后按需修改；环境变量可覆盖 SPIDER_PSQL_DSN / SPIDER_WS_URL / SPIDER_POLL_INTERVAL_SECS。
+# 复制为 config.toml 后按需修改；环境变量可覆盖
+# SPIDER_PSQL_DSN / SPIDER_WS_URL / SPIDER_POLL_INTERVAL_SECS /
+# SPIDER_PUSH_QUEUE_CAPACITY / SPIDER_PUSH_METRICS_BIND。
 
 watchlist = [
   { market = "A", code = "560010" },
@@ -24,6 +26,9 @@ dsn = "postgres://postgres:postgres@localhost:5432/stock_a_spider"
 
 [push]
 ws_url = "ws://127.0.0.1:8080/ws"
+queue_capacity = 1024
+# 可选：启用 Prometheus-compatible /metrics；建议仅绑定 loopback。
+metrics_bind = "127.0.0.1:9090"
 reconnect_backoff = { initial_secs = 1, max_secs = 60, factor = 2.0 }
 
 [trading_hours]

@@ -4,24 +4,20 @@ use futures_util::StreamExt;
 use market_protocol::message::MarketMessage;
 use market_protocol::types::{Level, Period, Quote, QuoteSnapshot};
 use market_protocol::{Market, Symbol};
-use std::env;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use stock_a_spider::config::Config;
-use stock_a_spider::db::Db;
 use stock_a_spider::pipeline::Pipeline;
 use stock_a_spider::push::PushClient;
 use stock_a_spider::source::{FallbackChain, QuoteData, QuoteSource, SourceError};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, accept_async};
 
-fn dsn() -> String {
-    env::var("TEST_DATABASE_URL")
-        .or_else(|_| env::var("DATABASE_URL"))
-        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/stock_a_spider".into())
-}
+mod support;
+use support::TestDb;
 
 #[derive(Clone)]
 struct ErrorSource;
@@ -102,28 +98,14 @@ fn quote_data(ts: i64, price: f64, volume: f64) -> QuoteData {
 #[tokio::test]
 #[ignore = "requires PostgreSQL"]
 async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
-    let db = Db::connect(&dsn()).await.expect("connect db");
-    db.migrate().await.expect("migrate db");
+    let test_db = TestDb::connect().await;
+    let db = &test_db.db;
     let symbol = Symbol::new(Market::A, "560012");
-    sqlx::query("DELETE FROM ticks WHERE market = 'A' AND code = '560012'")
-        .execute(db.pool())
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM quotes WHERE market = 'A' AND code = '560012'")
-        .execute(db.pool())
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM klines WHERE market = 'A' AND code = '560012'")
-        .execute(db.pool())
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM symbols WHERE market = 'A' AND code = '560012'")
-        .execute(db.pool())
-        .await
-        .unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept ws");
         let mut ws: WebSocketStream<TcpStream> = accept_async(stream).await.expect("handshake");
@@ -136,12 +118,16 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
                 None => break,
             }
         }
+        ready_tx.send(()).expect("notify received all frames");
+        shutdown_rx.await.expect("wait for client shutdown");
+        drop(ws);
         messages
     });
 
     let t0 = 1_787_880_600_000_i64;
     let secondary = SequenceSource {
         values: Arc::new(Mutex::new(vec![
+            Ok(vec![quote_data(t0, 3.20, 100.0)]),
             Ok(vec![quote_data(t0, 3.20, 100.0)]),
             Ok(vec![quote_data(t0 + 60_000, 3.21, 150.0)]),
         ])),
@@ -169,14 +155,56 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
     let mut pipeline = Pipeline::new(chain, db.clone(), config, push);
     pipeline.seed_at(t0).await.expect("seed pipeline");
 
+    sqlx::query("ALTER TABLE quotes ADD CONSTRAINT pipeline_test_fail CHECK (price < 0)")
+        .execute(db.pool())
+        .await
+        .expect("add failure constraint");
+    assert!(pipeline.run_cycle().await.is_err());
+
+    let ticks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ticks")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let quotes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quotes")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let klines: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM klines")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!((ticks, quotes, klines), (0, 0, 0));
+
+    sqlx::query("ALTER TABLE quotes DROP CONSTRAINT pipeline_test_fail")
+        .execute(db.pool())
+        .await
+        .expect("remove failure constraint");
+
     let first = pipeline.run_cycle().await.expect("first cycle");
     assert_eq!(first.snapshots, 1);
     let second = pipeline.run_cycle().await.expect("second cycle");
     assert_eq!(second.klines, 1);
     assert_eq!(second.snapshots, 1);
-    assert_eq!(health.err_cycles("failed-primary"), 2);
-    assert_eq!(health.ok_cycles("snapshot-secondary"), 2);
+    assert_eq!(health.err_cycles("failed-primary"), 3);
+    assert_eq!(health.ok_cycles("snapshot-secondary"), 3);
 
+    let serials: Vec<i64> = sqlx::query_scalar("SELECT serial FROM ticks ORDER BY serial")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(serials, vec![1, 2]);
+
+    ready_rx.await.expect("mock WS received all frames");
+    for _ in 0..30 {
+        if push_health.sent() >= 7 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(push_health.sent(), 7);
+
+    drop(pipeline);
+    shutdown_tx.send(()).expect("shutdown mock WS");
     let messages = tokio::time::timeout(std::time::Duration::from_secs(3), server)
         .await
         .expect("ws server timeout")
@@ -204,11 +232,5 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
             "quote_snapshot"
         ]
     );
-    for _ in 0..30 {
-        if push_health.sent() >= 7 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert_eq!(push_health.sent(), 7);
+    test_db.cleanup().await;
 }

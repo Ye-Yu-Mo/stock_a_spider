@@ -8,6 +8,72 @@ use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, Utc, Wee
 /// A 股调度固定使用东八区，避免部署机系统时区影响交易时段判断。
 const CN_TZ_OFFSET_SECS: i32 = 8 * 3600;
 
+/// 主循环单次迭代的动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopAction {
+    /// 在交易时段执行一次行情 cycle。
+    RunCycle,
+    /// 执行收盘相关任务；布尔值表示该任务是否尚未成功完成。
+    Close {
+        day: NaiveDate,
+        finalize_due: bool,
+        retention_due: bool,
+    },
+    /// 等待到下一个交易时段。
+    WaitUntil(NaiveDateTime),
+}
+
+/// 主循环的日任务状态。
+#[derive(Debug, Default)]
+pub struct TradingSession {
+    last_finalize_day: Option<NaiveDate>,
+    last_retention_day: Option<NaiveDate>,
+}
+
+impl TradingSession {
+    /// 根据注入的当前时间决定主循环下一步动作。
+    pub fn next_action(
+        &self,
+        now: NaiveDateTime,
+        hours: &TradingHours,
+        holidays: &[NaiveDate],
+    ) -> LoopAction {
+        if in_trading_hours(now, hours, holidays) {
+            return LoopAction::RunCycle;
+        }
+        if !end_of_day_due(now, hours, holidays) {
+            return LoopAction::WaitUntil(next_trading_start(now, hours, holidays));
+        }
+
+        let day = now.date();
+        let finalize_due = self.last_finalize_day != Some(day);
+        let retention_due = self.last_retention_day != Some(day);
+        if finalize_due || retention_due {
+            return LoopAction::Close {
+                day,
+                finalize_due,
+                retention_due,
+            };
+        }
+        LoopAction::WaitUntil(next_trading_start(now, hours, holidays))
+    }
+
+    /// 返回指定交易日是否还有失败或未执行的收盘任务。
+    pub fn close_tasks_pending(&self, day: NaiveDate) -> bool {
+        self.last_finalize_day != Some(day) || self.last_retention_day != Some(day)
+    }
+
+    /// 仅在 finalize 成功后调用；失败时不要调用，以便下一轮重试。
+    pub fn mark_finalize_success(&mut self, day: NaiveDate) {
+        self.last_finalize_day = Some(day);
+    }
+
+    /// 仅在 retention 成功后调用；失败时不要调用，以便下一轮重试。
+    pub fn mark_retention_success(&mut self, day: NaiveDate) {
+        self.last_retention_day = Some(day);
+    }
+}
+
 /// 当前东八区本地时间（naive）。
 pub fn cn_now() -> NaiveDateTime {
     let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");

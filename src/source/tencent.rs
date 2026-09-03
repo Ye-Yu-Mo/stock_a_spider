@@ -20,7 +20,7 @@ use chrono::{FixedOffset, TimeZone, Utc};
 use market_protocol::Symbol;
 use market_protocol::types::{Level, Quote, QuoteSnapshot};
 use reqwest::Client;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -89,7 +89,7 @@ impl TencentSource {
         let body = decode_gbk(&bytes);
         let parsed = parse_tencent_with_snapshot(&body, today_start_epoch_ms())?;
 
-        Ok(correlate_quote_data(symbols, parsed))
+        correlate_quote_data(symbols, parsed)
     }
 
     async fn fetch_quotes_inner(&self, symbols: &[Symbol]) -> Result<Vec<Quote>, SourceError> {
@@ -148,7 +148,7 @@ fn tencent_code(code: &str) -> String {
 /// 只返回 `HH:MM:SS` 的时间格式；真实腾讯响应返回 `YYYYMMDDHHMMSS` 时，
 /// 直接解析为东八区 epoch 毫秒，此时 `day_start_epoch_ms` 不参与计算。
 ///
-/// 返回 `(代码, Quote)` 列表；响应中缺失的请求符号由调用方负责跳过。
+/// 返回 `(代码, Quote)` 列表；批量关联时由调用方校验请求标的是否完整。
 pub fn parse_tencent(
     body: &str,
     day_start_epoch_ms: i64,
@@ -329,27 +329,33 @@ fn today_start_epoch_ms() -> i64 {
         .timestamp_millis()
 }
 
-/// 把解析结果按请求 `Symbol` 顺序关联；响应中缺失的符号直接跳过。
+/// 把解析结果按请求 `Symbol` 顺序关联；缺失或重复代码均拒绝，避免错绑行情。
 fn correlate_quote_data(
     symbols: &[Symbol],
     parsed: Vec<(String, Quote, QuoteSnapshot)>,
-) -> Vec<QuoteData> {
-    let by_code: HashMap<String, QuoteData> = parsed
-        .into_iter()
-        .map(|(code, quote, snapshot)| {
-            (
-                code,
-                QuoteData {
-                    quote,
-                    snapshot: Some(snapshot),
-                },
-            )
-        })
-        .collect();
+) -> Result<Vec<QuoteData>, SourceError> {
+    let mut by_code = HashMap::new();
+    let mut seen = HashSet::new();
+    for (code, quote, snapshot) in parsed {
+        if !seen.insert(code.clone()) {
+            return Err(SourceError::Parse(format!("腾讯响应重复代码: {code}")));
+        }
+        by_code.insert(
+            code,
+            QuoteData {
+                quote,
+                snapshot: Some(snapshot),
+            },
+        );
+    }
 
     symbols
         .iter()
-        .filter_map(|symbol| by_code.get(&symbol.code).cloned())
+        .map(|symbol| {
+            by_code.get(&symbol.code).cloned().ok_or_else(|| {
+                SourceError::Unavailable(format!("腾讯响应缺少标的: {}", symbol.code))
+            })
+        })
         .collect()
 }
 
@@ -563,7 +569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_quotes_batch_success_and_missing_symbol_is_skipped() {
+    async fn fetch_quotes_batch_missing_symbol_is_unavailable() {
         let mock = MockServer::start().await;
         let body = format!(
             "{}\n{}",
@@ -604,12 +610,71 @@ mod tests {
 
         let source = TencentSource::new(mock.uri());
         let symbols = [a_symbol("560010"), a_symbol("999999"), a_symbol("000001")];
-        let quotes = source.fetch_quotes(&symbols).await.unwrap();
-
-        assert_eq!(quotes.len(), 2);
-        assert_eq!(quotes[0].price, 3.208);
-        assert_eq!(quotes[1].price, 10.50);
+        let err = source
+            .fetch_quotes(&symbols)
+            .await
+            .expect_err("partial batch must be unavailable");
+        assert!(matches!(err, SourceError::Unavailable(_)));
         mock.verify().await;
+    }
+
+    #[test]
+    fn duplicate_response_code_is_parse_error() {
+        let line = tencent_line(
+            "560010",
+            "3.208",
+            "3.220",
+            "3.211",
+            "100",
+            "60",
+            "40",
+            "20260828161456",
+            "3.245",
+            "3.204",
+            "42827",
+        );
+        let body = format!("{line}\n{line}");
+        let parsed = parse_tencent_with_snapshot(&body, DAY_START_560010).unwrap();
+        assert!(matches!(
+            correlate_quote_data(&[a_symbol("560010")], parsed),
+            Err(SourceError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn response_order_is_correlated_to_request_order() {
+        let first = tencent_line(
+            "560010",
+            "3.208",
+            "3.220",
+            "3.211",
+            "100",
+            "60",
+            "40",
+            "20260828161456",
+            "3.245",
+            "3.204",
+            "42827",
+        );
+        let second = tencent_line(
+            "000001",
+            "10.50",
+            "10.00",
+            "10.10",
+            "100",
+            "60",
+            "40",
+            "20260828093000",
+            "10.60",
+            "9.90",
+            "1234",
+        );
+        let mock_symbols = [a_symbol("560010"), a_symbol("000001")];
+        let parsed =
+            parse_tencent_with_snapshot(&format!("{second}\n{first}"), DAY_START_560010).unwrap();
+        let data = correlate_quote_data(&mock_symbols, parsed).unwrap();
+        assert_eq!(data[0].quote.price, 3.208);
+        assert_eq!(data[1].quote.price, 10.50);
     }
 
     #[tokio::test]

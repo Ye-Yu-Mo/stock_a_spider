@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use stock_a_spider::config::Config;
 use stock_a_spider::db::Db;
+use stock_a_spider::metrics::MetricsServer;
 use stock_a_spider::pipeline::Pipeline;
 use stock_a_spider::push::PushClient;
-use stock_a_spider::scheduler::{cn_now, end_of_day_due, in_trading_hours, next_trading_start};
+use stock_a_spider::scheduler::{LoopAction, TradingSession, cn_now};
 use stock_a_spider::source::{EastmoneySource, FallbackChain, SinaSource, TencentSource};
 
 fn day_start_epoch_ms(day: NaiveDate) -> i64 {
@@ -47,51 +48,63 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(EastmoneySource::new(config.eastmoney_base_url.clone())),
     ]));
 
-    let push = PushClient::new(
+    let push = PushClient::new_with_capacity(
         config.push.ws_url.clone(),
         config.push.reconnect_backoff.clone(),
+        config.push.queue_capacity,
     );
+    let _metrics_server = match config.push.metrics_bind.as_deref() {
+        Some(bind) => {
+            let server = MetricsServer::bind(bind, push.clone()).await?;
+            tracing::info!(bind = %server.addr(), "WS metrics endpoint 已启动");
+            Some(server)
+        }
+        None => None,
+    };
 
     let mut pipeline = Pipeline::new(chain, db.clone(), config.clone(), push);
     pipeline.seed().await?;
     tracing::info!("spider 管道启动完成");
 
-    let mut last_finalize_day: Option<NaiveDate> = None;
-    let mut last_retention_day: Option<NaiveDate> = None;
+    let mut session = TradingSession::default();
     let cycle_timeout = Duration::from_secs(2);
+    let poll_interval = Duration::from_secs(config.poll_interval_secs.max(1));
 
     loop {
         let now = cn_now();
-        if in_trading_hours(now, &config.trading_hours, &config.holidays) {
-            match tokio::time::timeout(cycle_timeout, pipeline.run_cycle()).await {
-                Ok(Ok(stats)) => {
-                    tracing::info!(
-                        quotes = stats.quotes,
-                        ticks = stats.ticks,
-                        klines = stats.klines,
-                        queued = stats.pushed,
-                        queue_rejected = stats.push_failed,
-                        "cycle 完成"
-                    );
+        match session.next_action(now, &config.trading_hours, &config.holidays) {
+            LoopAction::RunCycle => {
+                match tokio::time::timeout(cycle_timeout, pipeline.run_cycle()).await {
+                    Ok(Ok(stats)) => {
+                        tracing::info!(
+                            quotes = stats.quotes,
+                            ticks = stats.ticks,
+                            klines = stats.klines,
+                            bundles_queued = stats.pushed,
+                            bundles_rejected = stats.push_failed,
+                            "cycle 完成"
+                        );
+                    }
+                    Ok(Err(err)) => {
+                        tracing::warn!(error = %err, "cycle 失败，跳过本周期");
+                    }
+                    Err(_) => {
+                        tracing::warn!("cycle 超时，跳过本周期");
+                    }
                 }
-                Ok(Err(err)) => {
-                    tracing::warn!(error = %err, "cycle 失败，跳过本周期");
-                }
-                Err(_) => {
-                    tracing::warn!("cycle 超时，跳过本周期");
-                }
+                tokio::time::sleep(poll_interval).await;
             }
-            tokio::time::sleep(Duration::from_secs(config.poll_interval_secs.max(1))).await;
-        } else {
-            if end_of_day_due(now, &config.trading_hours, &config.holidays) {
-                let day = now.date();
-                let day_start = day_start_epoch_ms(day);
-
-                if last_finalize_day != Some(day) {
+            LoopAction::Close {
+                day,
+                finalize_due,
+                retention_due,
+            } => {
+                if finalize_due {
+                    let day_start = day_start_epoch_ms(day);
                     match pipeline.finalize_day(day_start).await {
                         Ok(count) => {
                             tracing::info!(finalized = count, "收盘 finalize 完成");
-                            last_finalize_day = Some(day);
+                            session.mark_finalize_success(day);
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "收盘 finalize 失败，将重试");
@@ -99,7 +112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
 
-                if last_retention_day != Some(day) {
+                if retention_due {
                     match db
                         .retention(
                             config.keep_ticks_days,
@@ -114,7 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 klines_deleted = stats.klines_deleted,
                                 "retention 清理完成"
                             );
-                            last_retention_day = Some(day);
+                            session.mark_retention_success(day);
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "retention 清理失败，将重试");
@@ -122,22 +135,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
 
-                if last_finalize_day != Some(day) || last_retention_day != Some(day) {
-                    tokio::time::sleep(Duration::from_secs(config.poll_interval_secs.max(1))).await;
-                    continue;
+                if session.close_tasks_pending(day) {
+                    tokio::time::sleep(poll_interval).await;
                 }
             }
-
-            let next = next_trading_start(now, &config.trading_hours, &config.holidays);
-            let wait = (next - now)
-                .to_std()
-                .unwrap_or_else(|_| Duration::from_secs(30));
-            tracing::info!(
-                next_trading_start = %next,
-                wait_secs = wait.as_secs(),
-                "非交易时段，待机"
-            );
-            tokio::time::sleep(wait).await;
+            LoopAction::WaitUntil(next) => {
+                let wait = (next - now)
+                    .to_std()
+                    .unwrap_or_else(|_| Duration::from_secs(30));
+                tracing::info!(
+                    next_trading_start = %next,
+                    wait_secs = wait.as_secs(),
+                    "非交易时段，待机"
+                );
+                tokio::time::sleep(wait).await;
+            }
         }
     }
 }

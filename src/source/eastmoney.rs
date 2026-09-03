@@ -3,8 +3,8 @@
 //! 拉取链路：HTTP 单只 GET → JSON 解析 → [`Quote`] 映射。
 //!
 //! 东财批量接口不稳定，因此这里只使用单只 `/api/qt/stock/get`，内部按
-//! 单只循环实现 [`QuoteSource`] 的批量接口。失败粒度按只容错：
-//! 单只 transport/parse 失败只跳过该只，全部失败才返回 `Err`。
+//! 单只循环实现 [`QuoteSource`] 的批量接口。批量请求必须全部成功并返回对应标的；
+//! 任一标的 transport/parse/缺失失败，整个 batch 返回错误，避免 partial 数据错配。
 
 use super::{QuoteSource, SourceError, parse_f64};
 use market_protocol::Symbol;
@@ -49,22 +49,23 @@ impl EastmoneySource {
         }
 
         let mut quotes = Vec::new();
+        let mut missing = false;
         let mut last_err = None;
 
         for symbol in symbols {
             match self.fetch_one(symbol).await {
                 Ok(Some(quote)) => quotes.push(quote),
-                Ok(None) => {}
+                Ok(None) => missing = true,
                 Err(err) => last_err = Some(err),
             }
         }
 
-        if quotes.is_empty() {
-            if let Some(err) = last_err {
-                return Err(err);
-            }
+        if let Some(err) = last_err {
+            return Err(err);
         }
-
+        if missing {
+            return Err(SourceError::Unavailable("东财批量响应缺少标的".into()));
+        }
         Ok(quotes)
     }
 
@@ -88,7 +89,16 @@ impl EastmoneySource {
             .text()
             .await
             .map_err(|e| SourceError::Transport(format!("读取东财响应失败: {e}")))?;
-        Ok(parse_eastmoney(&body)?.map(|(_, quote)| quote))
+        let Some((code, quote)) = parse_eastmoney(&body)? else {
+            return Ok(None);
+        };
+        if code != symbol.code {
+            return Err(SourceError::Parse(format!(
+                "东财响应代码不匹配: got {code}, want {}",
+                symbol.code
+            )));
+        }
+        Ok(Some(quote))
     }
 }
 
@@ -303,7 +313,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_quotes_loops_and_skips_partial_failures() {
+    async fn fetch_quotes_mixed_failure_returns_error() {
         let mock = MockServer::start().await;
         let ok_body = r#"{"data":{"f43":3.208,"f44":3.245,"f45":3.204,"f46":3.211,"f47":1328860,"f48":428272326,"f49":637953,"f57":"560010","f58":"中证1000ETF广发","f60":3.22,"f86":1787904896}}"#;
 
@@ -322,9 +332,30 @@ mod tests {
 
         let source = EastmoneySource::new(mock.uri());
         let symbols = [a_symbol("560010"), a_symbol("000001")];
-        let quotes = source.fetch_quotes(&symbols).await.unwrap();
-        assert_eq!(quotes.len(), 1);
-        assert_eq!(quotes[0].price, 3.208);
+        let err = source
+            .fetch_quotes(&symbols)
+            .await
+            .expect_err("mixed batch must not return partial success");
+        assert!(matches!(err, SourceError::Transport(_)));
+    }
+
+    #[tokio::test]
+    async fn response_code_mismatch_is_parse_error() {
+        let mock = MockServer::start().await;
+        let body = r#"{"data":{"f43":3.208,"f44":3.245,"f45":3.204,"f46":3.211,"f47":1328860,"f48":428272326,"f49":637953,"f57":"000001","f58":"平安银行","f60":3.22,"f86":1787904896}}"#;
+        Mock::given(method("GET"))
+            .and(path("/api/qt/stock/get"))
+            .and(query_param("secid", "1.560010"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+            .mount(&mock)
+            .await;
+
+        let source = EastmoneySource::new(mock.uri());
+        let err = source
+            .fetch_quotes(&[a_symbol("560010")])
+            .await
+            .expect_err("mismatched code must be rejected");
+        assert!(matches!(err, SourceError::Parse(_)));
     }
 
     #[tokio::test]
