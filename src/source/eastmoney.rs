@@ -7,8 +7,8 @@
 //! 任一标的 transport/parse/缺失失败，整个 batch 返回错误，避免 partial 数据错配。
 
 use super::{QuoteSource, SourceError, parse_f64};
-use market_protocol::Symbol;
-use market_protocol::types::Quote;
+use crate::symbol::code_of;
+use market_protocol::v1::{Quote, Symbol};
 use reqwest::Client;
 use serde_json::Value;
 use std::future::Future;
@@ -92,10 +92,10 @@ impl EastmoneySource {
         let Some((code, quote)) = parse_eastmoney(&body)? else {
             return Ok(None);
         };
-        if code != symbol.code {
+        if code != code_of(symbol) {
             return Err(SourceError::Parse(format!(
                 "东财响应代码不匹配: got {code}, want {}",
-                symbol.code
+                code_of(symbol)
             )));
         }
         Ok(Some(quote))
@@ -122,15 +122,13 @@ impl QuoteSource for EastmoneySource {
 /// 字段只保留东财 `/stock/get` 实际返回并会被解析使用的 key。
 fn build_url(base_url: &str, symbol: &Symbol) -> String {
     let base = base_url.trim_end_matches('/');
-    let market = eastmoney_market(&symbol.code);
+    let code = code_of(symbol);
+    let market = eastmoney_market(code);
     let fields = [
         "f43", "f44", "f45", "f46", "f47", "f48", "f49", "f57", "f58", "f60", "f86",
     ]
     .join(",");
-    format!(
-        "{base}/api/qt/stock/get?secid={market}.{}&fltt=2&fields={fields}",
-        symbol.code
-    )
+    format!("{base}/api/qt/stock/get?secid={market}.{code}&fltt=2&fields={fields}")
 }
 
 /// 东财 secid 市场号：6/5 开头 → 沪市 `1`，其余 → 深市 `0`。
@@ -185,14 +183,14 @@ pub fn parse_eastmoney(body: &str) -> Result<Option<(String, Quote)>, SourceErro
     let in_vol = out_vol.and_then(|ov| (volume >= ov).then_some(volume - ov));
 
     let quote = Quote {
-        ts,
-        price,
-        open,
-        high,
-        low,
-        pre_close,
-        volume,
-        amount,
+        ts: Some(ts),
+        price: Some(price),
+        open: Some(open),
+        high: Some(high),
+        low: Some(low),
+        pre_close: Some(pre_close),
+        volume: Some(volume),
+        amount: Some(amount),
         in_vol,
         out_vol,
     };
@@ -238,14 +236,14 @@ fn json_i64(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use market_protocol::{Market, Symbol};
+    use market_protocol::v1::Market;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const REAL_TS_MS: i64 = 1_787_904_716_000; // 2026-08-28 16:11:56 +08:00
 
     fn a_symbol(code: &str) -> Symbol {
-        Symbol::new(Market::A, code)
+        crate::symbol::symbol(Market::A, code)
     }
 
     #[test]
@@ -253,14 +251,14 @@ mod tests {
         let body = include_str!("../../tests/fixtures/eastmoney_560010.json");
         let (code, quote) = parse_eastmoney(body).unwrap().expect("fixture has data");
         assert_eq!(code, "560010");
-        assert_eq!(quote.ts, REAL_TS_MS);
-        assert_eq!(quote.price, 3.208);
-        assert_eq!(quote.open, 3.211);
-        assert_eq!(quote.high, 3.245);
-        assert_eq!(quote.low, 3.204);
-        assert_eq!(quote.pre_close, 3.220);
-        assert_eq!(quote.volume, 132_886_000.0);
-        assert_eq!(quote.amount, 428_272_326.0);
+        assert_eq!(quote.ts, Some(REAL_TS_MS));
+        assert_eq!(quote.price, Some(3.208));
+        assert_eq!(quote.open, Some(3.211));
+        assert_eq!(quote.high, Some(3.245));
+        assert_eq!(quote.low, Some(3.204));
+        assert_eq!(quote.pre_close, Some(3.220));
+        assert_eq!(quote.volume, Some(132_886_000.0));
+        assert_eq!(quote.amount, Some(428_272_326.0));
         assert_eq!(quote.in_vol, Some(69_090_700.0)); // 1328860 手 - 637953 手 = 690907 手
         assert_eq!(quote.out_vol, Some(63_795_300.0)); // f49 = 637953 手 × 100
     }

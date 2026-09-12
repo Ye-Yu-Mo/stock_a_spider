@@ -2,14 +2,13 @@
 //!
 //! 运行：`TEST_DATABASE_URL=postgres://... cargo test --test db_integration -- --ignored`
 
-use market_protocol::types::{Kline, Period, Quote, Tick};
-use market_protocol::{Market, Symbol};
+use market_protocol::v1::{Kline, Market, Period, Quote, Symbol, Tick};
 
 mod support;
 use support::TestDb;
 
 fn symbol(code: &str) -> Symbol {
-    Symbol::new(Market::A, code)
+    stock_a_spider::symbol::symbol(Market::A, code)
 }
 
 #[tokio::test]
@@ -24,13 +23,13 @@ async fn migration_is_idempotent_and_writes_are_idempotent() {
     db.upsert_symbol(&test_symbol).await.unwrap();
 
     let tick = Tick {
-        ts: 1_787_880_600_000,
-        price: 3.2,
-        volume: 100.0,
+        ts: Some(1_787_880_600_000),
+        price: Some(3.2),
+        volume: Some(100.0),
         buy_price: None,
         sell_price: None,
         inout_flag: None,
-        serial: 1,
+        serial: Some(1),
     };
     db.insert_tick(&test_symbol, &tick).await.unwrap();
     db.insert_tick(&test_symbol, &tick).await.unwrap();
@@ -44,21 +43,21 @@ async fn migration_is_idempotent_and_writes_are_idempotent() {
     assert_eq!(count, 1);
 
     let quote = Quote {
-        ts: 1_787_880_600_000,
-        price: 3.2,
-        open: 3.1,
-        high: 3.3,
-        low: 3.0,
-        pre_close: 3.0,
-        volume: 100.0,
-        amount: 320.0,
+        ts: Some(1_787_880_600_000),
+        price: Some(3.2),
+        open: Some(3.1),
+        high: Some(3.3),
+        low: Some(3.0),
+        pre_close: Some(3.0),
+        volume: Some(100.0),
+        amount: Some(320.0),
         in_vol: None,
         out_vol: None,
     };
     db.upsert_quote(&test_symbol, &quote).await.unwrap();
     let quote2 = Quote {
-        ts: quote.ts + 1,
-        price: 3.21,
+        ts: quote.ts.map(|t| t + 1),
+        price: Some(3.21),
         ..quote
     };
     db.upsert_quote(&test_symbol, &quote2).await.unwrap();
@@ -71,20 +70,20 @@ async fn migration_is_idempotent_and_writes_are_idempotent() {
     assert_eq!(rows, 1);
 
     let kline = Kline {
-        ts: 1_787_880_600_000,
-        period: Period::M1,
-        open: 3.1,
-        high: 3.3,
-        low: 3.0,
-        close: 3.2,
-        volume: 100.0,
-        amount: 320.0,
+        ts: Some(1_787_880_600_000),
+        period: Some(Period::M1 as i32),
+        open: Some(3.1),
+        high: Some(3.3),
+        low: Some(3.0),
+        close: Some(3.2),
+        volume: Some(100.0),
+        amount: Some(320.0),
         turnover: None,
         pre_close: None,
     };
     db.upsert_kline(&test_symbol, &kline).await.unwrap();
     let kline2 = Kline {
-        close: 3.21,
+        close: Some(3.21),
         ..kline
     };
     db.upsert_kline(&test_symbol, &kline2).await.unwrap();
@@ -109,22 +108,22 @@ async fn retention_deletes_only_old_rows() {
     let now = 1_787_880_600_000_i64;
     let old = now - 40 * 86_400_000;
     let tick_old = Tick {
-        ts: old,
-        price: 1.0,
-        volume: 1.0,
+        ts: Some(old),
+        price: Some(1.0),
+        volume: Some(1.0),
         buy_price: None,
         sell_price: None,
         inout_flag: None,
-        serial: 1,
+        serial: Some(1),
     };
     let tick_new = Tick {
-        ts: now,
-        price: 2.0,
-        volume: 2.0,
+        ts: Some(now),
+        price: Some(2.0),
+        volume: Some(2.0),
         buy_price: None,
         sell_price: None,
         inout_flag: None,
-        serial: 2,
+        serial: Some(2),
     };
     db.insert_tick(&test_symbol, &tick_old).await.unwrap();
     db.insert_tick(&test_symbol, &tick_new).await.unwrap();

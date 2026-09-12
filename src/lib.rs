@@ -14,3 +14,4 @@ pub mod pipeline;
 pub mod push;
 pub mod scheduler;
 pub mod source;
+pub mod symbol;

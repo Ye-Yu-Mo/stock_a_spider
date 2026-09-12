@@ -7,8 +7,7 @@
 //! 源级 Prometheus 指标名称仍作为后续扩展契约保留；当前 `/metrics` 只暴露 WS 推送指标。
 
 use super::{QuoteData, QuoteSource, SourceError};
-use market_protocol::Symbol;
-use market_protocol::types::Quote;
+use market_protocol::v1::{Quote, Symbol};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -206,8 +205,7 @@ impl FallbackChain {
 mod tests {
     use super::*;
     use crate::source::TencentSource;
-    use market_protocol::types::Quote;
-    use market_protocol::{Market, Symbol};
+    use market_protocol::v1::{Level, Market, QuoteSnapshot};
     use std::future::Future;
     use std::pin::Pin;
     use wiremock::matchers::{method, path};
@@ -235,21 +233,21 @@ mod tests {
 
     fn quote() -> Quote {
         Quote {
-            ts: 1_787_904_896_000,
-            price: 3.208,
-            open: 3.211,
-            high: 3.245,
-            low: 3.204,
-            pre_close: 3.220,
-            volume: 132_886_000.0,
-            amount: 428_272_326.0,
+            ts: Some(1_787_904_896_000),
+            price: Some(3.208),
+            open: Some(3.211),
+            high: Some(3.245),
+            low: Some(3.204),
+            pre_close: Some(3.220),
+            volume: Some(132_886_000.0),
+            amount: Some(428_272_326.0),
             in_vol: Some(69_090_700.0),
             out_vol: Some(63_795_300.0),
         }
     }
 
     fn a_symbol() -> Symbol {
-        Symbol::new(Market::A, "560010")
+        crate::symbol::symbol(Market::A, "560010")
     }
 
     #[tokio::test]
@@ -328,8 +326,8 @@ mod tests {
     #[tokio::test]
     async fn partial_source_result_switches_to_complete_source() {
         let mut second_quote = quote();
-        second_quote.price = 4.0;
-        let symbols = [a_symbol(), Symbol::new(Market::A, "000001")];
+        second_quote.price = Some(4.0);
+        let symbols = [a_symbol(), crate::symbol::symbol(Market::A, "000001")];
         let chain = FallbackChain::new(vec![
             Box::new(MockSource {
                 name: "tencent",
@@ -337,7 +335,7 @@ mod tests {
             }),
             Box::new(MockSource {
                 name: "sina",
-                result: Ok(vec![quote(), second_quote.clone()]),
+                result: Ok(vec![quote(), second_quote]),
             }),
         ]);
 
@@ -421,11 +419,11 @@ mod tests {
             }
         }
 
-        let snapshot = market_protocol::types::QuoteSnapshot {
+        let snapshot = QuoteSnapshot {
             ts: quote().ts,
-            bids: vec![market_protocol::types::Level {
-                price: 3.207,
-                volume: 35_500.0,
+            bids: vec![Level {
+                price: Some(3.207),
+                volume: Some(35_500.0),
             }],
             asks: Vec::new(),
         };

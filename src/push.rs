@@ -1,4 +1,4 @@
-//! 实时推送：`market_protocol` 消息帧 → WS text frame。
+//! 实时推送：`market_protocol` 的 `TransportFrame` → WS binary frame。
 //!
 //! 只发消息帧，不发 heartbeat/resume（协议 §5）。
 //! 断线自动重连（指数退避）；本模块明确采用 best-effort，不提供 ACK、outbox 或重放。
@@ -6,11 +6,17 @@
 //! - `enqueued`：消息成功进入有界内存队列；
 //! - `sent`：writer 成功写入 socket，不代表对端收到；
 //! - `dropped`：消息未进入队列（队列满或 writer 已停止）；
-//! - `failed`：已入队消息序列化或写 socket 失败；连接/读取错误单独计数。
+//! - `failed`：已入队消息写 socket 失败；连接/读取错误单独计数。
+//!
+//! 帧编码用 `prost::Message::encode_to_vec`，推送 `Message::Binary`（protobuf 二进制）。
 
 use crate::config::ReconnectBackoff;
 use futures_util::{SinkExt, StreamExt};
-use market_protocol::message::MarketMessage;
+use market_protocol::v1::{
+    Kline, MarketEnvelope, Quote, QuoteSnapshot, Symbol, Tick, TransportFrame, market_envelope,
+    transport_frame,
+};
+use prost::Message as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -61,7 +67,7 @@ impl PushHealth {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// 已入队消息序列化或写 socket 失败次数。
+    /// 已入队消息写 socket 失败次数。
     pub fn failed(&self) -> u64 {
         self.failed.load(Ordering::Relaxed)
     }
@@ -102,10 +108,10 @@ pub struct PushHealthSnapshot {
     pub queue_depth: usize,
 }
 
-/// WS 推送客户端。内部后台 writer 持有连接，`send` 只入队、不阻塞数据路径。
+/// WS 推送客户端。内部后台 writer 持有连接，`send_*` 只入队、不阻塞数据路径。
 #[derive(Debug, Clone)]
 pub struct PushClient {
-    sender: Sender<MarketMessage>,
+    sender: Sender<TransportFrame>,
     health: Arc<PushHealth>,
 }
 
@@ -124,9 +130,9 @@ impl PushClient {
         Self { sender, health }
     }
 
-    /// 将消息非阻塞地放入内存队列，并返回详细入队结果。
-    pub fn try_send(&self, message: MarketMessage) -> PushSendOutcome {
-        match self.sender.try_send(message) {
+    /// 将帧非阻塞地放入内存队列，并返回详细入队结果。
+    pub fn try_send(&self, frame: TransportFrame) -> PushSendOutcome {
+        match self.sender.try_send(frame) {
             Ok(()) => {
                 self.health.enqueued.fetch_add(1, Ordering::Relaxed);
                 PushSendOutcome::Enqueued
@@ -154,9 +160,38 @@ impl PushClient {
         }
     }
 
-    /// 将消息非阻塞地放入内存队列。`true` 只代表入队成功，不代表对端已收到。
-    pub fn send(&self, message: MarketMessage) -> bool {
-        self.try_send(message) == PushSendOutcome::Enqueued
+    /// 将帧非阻塞地放入内存队列。`true` 只代表入队成功，不代表对端已收到。
+    pub fn send(&self, frame: TransportFrame) -> bool {
+        self.try_send(frame) == PushSendOutcome::Enqueued
+    }
+
+    /// 推送一条 Quote 行情。
+    pub fn send_quote(&self, symbol: &Symbol, quote: &Quote) -> bool {
+        self.send(market_frame(
+            symbol,
+            market_envelope::Payload::Quote(*quote),
+        ))
+    }
+
+    /// 推送一条 Tick 行情。
+    pub fn send_tick(&self, symbol: &Symbol, tick: &Tick) -> bool {
+        self.send(market_frame(symbol, market_envelope::Payload::Tick(*tick)))
+    }
+
+    /// 推送一条 Kline 行情。
+    pub fn send_kline(&self, symbol: &Symbol, kline: &Kline) -> bool {
+        self.send(market_frame(
+            symbol,
+            market_envelope::Payload::Kline(*kline),
+        ))
+    }
+
+    /// 推送一条盘口快照。
+    pub fn send_snapshot(&self, symbol: &Symbol, snapshot: &QuoteSnapshot) -> bool {
+        self.send(market_frame(
+            symbol,
+            market_envelope::Payload::QuoteSnapshot(snapshot.clone()),
+        ))
     }
 
     /// 推送健康状态的非事务性瞬时采样。
@@ -183,9 +218,19 @@ impl PushClient {
     }
 }
 
+/// 把 `(symbol, payload)` 包装为 `TransportFrame` 的 market 信封。
+fn market_frame(symbol: &Symbol, payload: market_envelope::Payload) -> TransportFrame {
+    TransportFrame {
+        payload: Some(transport_frame::Payload::Market(MarketEnvelope {
+            symbol: Some(symbol.clone()),
+            payload: Some(payload),
+        })),
+    }
+}
+
 async fn run_writer(
     ws_url: String,
-    mut receiver: Receiver<MarketMessage>,
+    mut receiver: Receiver<TransportFrame>,
     backoff: ReconnectBackoff,
     health: Arc<PushHealth>,
 ) {
@@ -224,26 +269,13 @@ async fn run_writer(
         let socket = ws.as_mut().expect("ws connected above");
         tokio::select! {
             maybe_message = receiver.recv() => {
-                let Some(message) = maybe_message else {
+                let Some(frame) = maybe_message else {
                     health.connected.store(false, Ordering::Relaxed);
                     break;
                 };
-                let json = match serde_json::to_string(&message) {
-                    Ok(json) => json,
-                    Err(err) => {
-                        tracing::error!(
-                            phase = "writer",
-                            outcome = "failed",
-                            reason = "serialize",
-                            error = %err,
-                            "消息序列化失败，丢弃"
-                        );
-                        health.failed.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
-                };
+                let bytes = frame.encode_to_vec();
 
-                if let Err(err) = socket.send(Message::Text(json.into())).await {
+                if let Err(err) = socket.send(Message::Binary(bytes.into())).await {
                     health.failed.fetch_add(1, Ordering::Relaxed);
                     health.connected.store(false, Ordering::Relaxed);
                     tracing::warn!(
@@ -325,29 +357,51 @@ fn grow_backoff(current: Duration, backoff: &ReconnectBackoff) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use market_protocol::types::{Quote, Tick};
-    use market_protocol::{Market, Symbol};
+    use market_protocol::v1::Market;
+
+    fn tick(serial: i64) -> Tick {
+        Tick {
+            ts: Some(1),
+            price: Some(1.0),
+            volume: Some(1.0),
+            buy_price: None,
+            sell_price: None,
+            inout_flag: None,
+            serial: Some(serial),
+        }
+    }
+
+    fn a_symbol() -> Symbol {
+        crate::symbol::symbol(Market::A, "560010")
+    }
 
     #[test]
-    fn serializes_market_message_as_single_line_json() {
-        let msg = MarketMessage::Quote {
-            symbol: Symbol::new(Market::A, "560010"),
-            data: Quote {
-                ts: 1,
-                price: 3.2,
-                open: 3.1,
-                high: 3.3,
-                low: 3.0,
-                pre_close: 3.0,
-                volume: 100.0,
-                amount: 320.0,
+    fn encodes_transport_frame_as_protobuf_binary() {
+        let frame = market_frame(
+            &a_symbol(),
+            market_envelope::Payload::Quote(Quote {
+                ts: Some(1),
+                price: Some(3.2),
+                open: Some(3.1),
+                high: Some(3.3),
+                low: Some(3.0),
+                pre_close: Some(3.0),
+                volume: Some(100.0),
+                amount: Some(320.0),
                 in_vol: None,
                 out_vol: None,
-            },
-        };
-        let json = serde_json::to_string(&msg).unwrap();
-        assert!(json.starts_with(r#"{"type":"quote""#));
-        assert!(!json.contains('\n'));
+            }),
+        );
+        let bytes = frame.encode_to_vec();
+        assert!(!bytes.is_empty());
+        let decoded = TransportFrame::decode(bytes.as_slice()).expect("valid protobuf frame");
+        assert!(matches!(
+            decoded.payload,
+            Some(transport_frame::Payload::Market(MarketEnvelope {
+                payload: Some(market_envelope::Payload::Quote(_)),
+                ..
+            }))
+        ));
     }
 
     #[test]
@@ -378,21 +432,10 @@ mod tests {
             ReconnectBackoff::default(),
             1,
         );
-        let message = || MarketMessage::Tick {
-            symbol: Symbol::new(Market::A, "560010"),
-            data: Tick {
-                ts: 1,
-                price: 1.0,
-                volume: 1.0,
-                buy_price: None,
-                sell_price: None,
-                inout_flag: None,
-                serial: 1,
-            },
-        };
+        let frame = market_frame(&a_symbol(), market_envelope::Payload::Tick(tick(1)));
 
-        assert!(client.send(message()));
-        assert_eq!(client.try_send(message()), PushSendOutcome::DroppedFull);
+        assert!(client.send(frame.clone()));
+        assert_eq!(client.try_send(frame), PushSendOutcome::DroppedFull);
         assert_eq!(client.health().enqueued(), 1);
         assert_eq!(client.health().dropped(), 1);
         assert_eq!(client.health().failed(), 0);
@@ -403,19 +446,7 @@ mod tests {
     async fn send_queues_even_when_server_down() {
         // 不应 panic；writer 在后台不断重连，send 只是入队。
         let client = PushClient::new("ws://127.0.0.1:1/ws".into(), ReconnectBackoff::default());
-        let ok = client.send(MarketMessage::Tick {
-            symbol: Symbol::new(Market::A, "560010"),
-            data: Tick {
-                ts: 1,
-                price: 1.0,
-                volume: 1.0,
-                buy_price: None,
-                sell_price: None,
-                inout_flag: None,
-                serial: 1,
-            },
-        });
-        assert!(ok);
+        assert!(client.send_tick(&a_symbol(), &tick(1)));
         // 给后台 writer 一点时间执行连接失败路径，不崩溃。
         tokio::time::timeout(Duration::from_secs(1), async {
             while client.health().connect_failures() == 0 {

@@ -2,12 +2,17 @@
 //!
 //! 沿用 ex_monitor 的 `toml` + 环境变量覆盖模式，不发明新格式。
 //! 所有字段都有缺省值，`config.toml.example` 是完整可参考样例。
+//!
+//! `watchlist`/`periods` 用本地类型（`SymbolConfig`/`String`）反序列化，避免配置文件
+//! 与 wire 格式耦合（prost 生成类型不实现 serde）。启动时经 [`Config::to_symbols`] /
+//! [`Config::to_periods`] 映射为协议类型。
 
 use chrono::{NaiveDate, NaiveTime};
-use market_protocol::Symbol;
-use market_protocol::types::Period;
+use market_protocol::v1::{Period, Symbol};
 use serde::Deserialize;
 use std::env;
+
+use crate::symbol::{market_from_str, period_from_str, symbol};
 
 /// 配置加载错误。
 #[derive(Debug, thiserror::Error)]
@@ -18,6 +23,15 @@ pub enum ConfigError {
     Toml(#[from] toml::de::Error),
     #[error("环境变量解析失败: {0}")]
     Env(String),
+    #[error("配置值非法: {0}")]
+    Invalid(String),
+}
+
+/// watchlist 中的单个标的（本地配置类型，避免依赖 wire 类型的 serde）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SymbolConfig {
+    pub market: String,
+    pub code: String,
 }
 
 /// 交易时段。默认 A 股：09:30-11:30、13:00-15:00（东八区）。
@@ -102,14 +116,14 @@ impl Default for PushConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub watchlist: Vec<Symbol>,
+    pub watchlist: Vec<SymbolConfig>,
     pub tencent_base_url: String,
     pub sina_base_url: String,
     pub eastmoney_base_url: String,
     /// 轮询间隔，单位秒，默认 1。
     pub poll_interval_secs: u64,
-    /// 聚合周期，默认 1m/5m/1d。
-    pub periods: Vec<Period>,
+    /// 聚合周期字符串，默认 1m/5m/1d，经 [`Config::to_periods`] 映射为协议枚举。
+    pub periods: Vec<String>,
     pub psql: PsqlConfig,
     pub push: PushConfig,
     pub trading_hours: TradingHours,
@@ -126,7 +140,7 @@ impl Default for Config {
             sina_base_url: "https://hq.sinajs.cn".into(),
             eastmoney_base_url: "https://push2.eastmoney.com".into(),
             poll_interval_secs: 1,
-            periods: vec![Period::M1, Period::M5, Period::D1],
+            periods: vec!["1m".into(), "5m".into(), "1d".into()],
             psql: PsqlConfig::default(),
             push: PushConfig::default(),
             trading_hours: TradingHours::default(),
@@ -155,6 +169,25 @@ impl Config {
         };
         config.apply_env()?;
         Ok(config)
+    }
+
+    /// 把本地 watchlist 映射为协议 `Symbol`；非法 market 报错。
+    pub fn to_symbols(&self) -> Result<Vec<Symbol>, ConfigError> {
+        self.watchlist
+            .iter()
+            .map(|s| {
+                let market = market_from_str(&s.market).map_err(ConfigError::Invalid)?;
+                Ok(symbol(market, s.code.clone()))
+            })
+            .collect()
+    }
+
+    /// 把周期字符串映射为协议 `Period`；非法值报错。
+    pub fn to_periods(&self) -> Result<Vec<Period>, ConfigError> {
+        self.periods
+            .iter()
+            .map(|p| period_from_str(p).map_err(ConfigError::Invalid))
+            .collect()
     }
 
     fn apply_env(&mut self) -> Result<(), ConfigError> {
@@ -193,7 +226,10 @@ mod tests {
     fn defaults_are_sane() {
         let cfg = Config::default();
         assert_eq!(cfg.poll_interval_secs, 1);
-        assert_eq!(cfg.periods, vec![Period::M1, Period::M5, Period::D1]);
+        assert_eq!(
+            cfg.periods,
+            vec!["1m".to_string(), "5m".to_string(), "1d".to_string()]
+        );
         assert_eq!(cfg.keep_ticks_days, 30);
         assert_eq!(cfg.keep_klines_days, 365);
         assert_eq!(cfg.push.queue_capacity, 1024);
@@ -240,10 +276,18 @@ afternoon_close = "15:00:00"
 
         assert_eq!(
             cfg.watchlist,
-            vec![Symbol::new(market_protocol::Market::A, "560010")]
+            vec![SymbolConfig {
+                market: "A".into(),
+                code: "560010".into()
+            }]
+        );
+        assert_eq!(
+            cfg.to_symbols().unwrap(),
+            vec![symbol(market_protocol::v1::Market::A, "560010")]
         );
         assert_eq!(cfg.poll_interval_secs, 2);
-        assert_eq!(cfg.periods, vec![Period::M1, Period::M5]);
+        assert_eq!(cfg.periods, vec!["1m".to_string(), "5m".to_string()]);
+        assert_eq!(cfg.to_periods().unwrap(), vec![Period::M1, Period::M5]);
         assert_eq!(cfg.psql.dsn, "postgres://u:p@localhost/db");
         assert_eq!(cfg.push.ws_url, "ws://127.0.0.1:9000/ws");
         assert_eq!(cfg.push.queue_capacity, 16);

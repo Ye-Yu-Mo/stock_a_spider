@@ -1,9 +1,10 @@
 //! Pipeline 到 mock WebSocket 的完整集成测试。
 
 use futures_util::StreamExt;
-use market_protocol::message::MarketMessage;
-use market_protocol::types::{Level, Period, Quote, QuoteSnapshot};
-use market_protocol::{Market, Symbol};
+use market_protocol::v1::{
+    Level, Quote, QuoteSnapshot, Symbol, TransportFrame, market_envelope, transport_frame,
+};
+use prost::Message as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,20 @@ use tokio_tungstenite::{WebSocketStream, accept_async};
 
 mod support;
 use support::TestDb;
+
+/// 从 `TransportFrame` 提取行情载荷种类，供断言消息顺序。
+fn frame_kind(frame: &TransportFrame) -> &'static str {
+    match &frame.payload {
+        Some(transport_frame::Payload::Market(envelope)) => match &envelope.payload {
+            Some(market_envelope::Payload::Quote(_)) => "quote",
+            Some(market_envelope::Payload::Tick(_)) => "tick",
+            Some(market_envelope::Payload::Kline(_)) => "kline",
+            Some(market_envelope::Payload::QuoteSnapshot(_)) => "quote_snapshot",
+            None => "unknown",
+        },
+        _ => "unknown",
+    }
+}
 
 #[derive(Clone)]
 struct ErrorSource;
@@ -65,14 +80,14 @@ impl QuoteSource for SequenceSource {
 
 fn quote(ts: i64, price: f64, volume: f64) -> Quote {
     Quote {
-        ts,
-        price,
-        open: price,
-        high: price,
-        low: price,
-        pre_close: price,
-        volume,
-        amount: price * volume,
+        ts: Some(ts),
+        price: Some(price),
+        open: Some(price),
+        high: Some(price),
+        low: Some(price),
+        pre_close: Some(price),
+        volume: Some(volume),
+        amount: Some(price * volume),
         in_vol: None,
         out_vol: None,
     }
@@ -82,14 +97,14 @@ fn quote_data(ts: i64, price: f64, volume: f64) -> QuoteData {
     QuoteData {
         quote: quote(ts, price, volume),
         snapshot: Some(QuoteSnapshot {
-            ts,
+            ts: Some(ts),
             bids: vec![Level {
-                price: price - 0.01,
-                volume: 100.0,
+                price: Some(price - 0.01),
+                volume: Some(100.0),
             }],
             asks: vec![Level {
-                price: price + 0.01,
-                volume: 200.0,
+                price: Some(price + 0.01),
+                volume: Some(200.0),
             }],
         }),
     }
@@ -100,7 +115,6 @@ fn quote_data(ts: i64, price: f64, volume: f64) -> QuoteData {
 async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
     let test_db = TestDb::connect().await;
     let db = &test_db.db;
-    let symbol = Symbol::new(Market::A, "560012");
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -112,7 +126,9 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
         let mut messages = Vec::new();
         while messages.len() < 7 {
             match ws.next().await {
-                Some(Ok(Message::Text(text))) => messages.push(text.to_string()),
+                Some(Ok(Message::Binary(bytes))) => {
+                    messages.push(TransportFrame::decode(&bytes[..]).expect("decode frame"));
+                }
                 Some(Ok(_)) => {}
                 Some(Err(err)) => panic!("ws read error: {err}"),
                 None => break,
@@ -139,8 +155,11 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
     let health = chain.health();
 
     let config = Config {
-        watchlist: vec![symbol.clone()],
-        periods: vec![Period::M1],
+        watchlist: vec![stock_a_spider::config::SymbolConfig {
+            market: "A".into(),
+            code: "560012".into(),
+        }],
+        periods: vec!["1m".into()],
         ..Config::default()
     };
     let push = PushClient::new(
@@ -152,7 +171,7 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
         },
     );
     let push_health = push.health();
-    let mut pipeline = Pipeline::new(chain, db.clone(), config, push);
+    let mut pipeline = Pipeline::new(chain, db.clone(), config, push).expect("pipeline");
     pipeline.seed_at(t0).await.expect("seed pipeline");
 
     sqlx::query("ALTER TABLE quotes ADD CONSTRAINT pipeline_test_fail CHECK (price < 0)")
@@ -209,17 +228,7 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
         .await
         .expect("ws server timeout")
         .expect("ws server task failed");
-    let kinds: Vec<&str> = messages
-        .iter()
-        .map(
-            |text| match serde_json::from_str::<MarketMessage>(text).unwrap() {
-                MarketMessage::Quote { .. } => "quote",
-                MarketMessage::Tick { .. } => "tick",
-                MarketMessage::Kline { .. } => "kline",
-                MarketMessage::QuoteSnapshot { .. } => "quote_snapshot",
-            },
-        )
-        .collect();
+    let kinds: Vec<&str> = messages.iter().map(frame_kind).collect();
     assert_eq!(
         kinds,
         vec![

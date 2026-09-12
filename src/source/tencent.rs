@@ -16,9 +16,9 @@ use super::{
     QuoteData, QuoteSource, SourceError, cn_datetime_to_epoch_ms, decode_gbk, parse_f64,
     quoted_payload,
 };
+use crate::symbol::code_of;
 use chrono::{FixedOffset, TimeZone, Utc};
-use market_protocol::Symbol;
-use market_protocol::types::{Level, Quote, QuoteSnapshot};
+use market_protocol::v1::{Level, Quote, QuoteSnapshot, Symbol};
 use reqwest::Client;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -129,7 +129,7 @@ impl QuoteSource for TencentSource {
 /// 按 `{base_url}/q=sh560010,sz000001,...` 构造批量请求 URL。
 fn build_url(base_url: &str, symbols: &[Symbol]) -> String {
     let base = base_url.trim_end_matches('/');
-    let codes: Vec<String> = symbols.iter().map(|s| tencent_code(&s.code)).collect();
+    let codes: Vec<String> = symbols.iter().map(|s| tencent_code(code_of(s))).collect();
     format!("{base}/q={}", codes.join(","))
 }
 
@@ -218,20 +218,20 @@ fn parse_tencent_line(
         };
 
     let quote = Quote {
-        ts,
-        price: parse_f64(fields[3], "price")?,
-        open: parse_f64(fields[5], "open")?,
-        high: parse_f64(fields[33], "high")?,
-        low: parse_f64(fields[34], "low")?,
-        pre_close: parse_f64(fields[4], "pre_close")?,
-        volume: parse_f64(fields[6], "volume")? * 100.0,
-        amount,
+        ts: Some(ts),
+        price: Some(parse_f64(fields[3], "price")?),
+        open: Some(parse_f64(fields[5], "open")?),
+        high: Some(parse_f64(fields[33], "high")?),
+        low: Some(parse_f64(fields[34], "low")?),
+        pre_close: Some(parse_f64(fields[4], "pre_close")?),
+        volume: Some(parse_f64(fields[6], "volume")? * 100.0),
+        amount: Some(amount),
         in_vol: Some(parse_f64(fields[8], "in_vol")? * 100.0),
         out_vol: Some(parse_f64(fields[7], "out_vol")? * 100.0),
     };
 
     let snapshot = QuoteSnapshot {
-        ts,
+        ts: Some(ts),
         bids: parse_book_levels(&fields, 9, "买")?,
         asks: parse_book_levels(&fields, 19, "卖")?,
     };
@@ -249,8 +249,8 @@ fn parse_book_levels(fields: &[&str], start: usize, side: &str) -> Result<Vec<Le
         }
 
         levels.push(Level {
-            price: parse_f64(price_field, &format!("{side}{}价格", level + 1))?,
-            volume: parse_f64(volume_field, &format!("{side}{}数量", level + 1))? * 100.0,
+            price: Some(parse_f64(price_field, &format!("{side}{}价格", level + 1))?),
+            volume: Some(parse_f64(volume_field, &format!("{side}{}数量", level + 1))? * 100.0),
         });
     }
     Ok(levels)
@@ -352,8 +352,8 @@ fn correlate_quote_data(
     symbols
         .iter()
         .map(|symbol| {
-            by_code.get(&symbol.code).cloned().ok_or_else(|| {
-                SourceError::Unavailable(format!("腾讯响应缺少标的: {}", symbol.code))
+            by_code.get(code_of(symbol)).cloned().ok_or_else(|| {
+                SourceError::Unavailable(format!("腾讯响应缺少标的: {}", code_of(symbol)))
             })
         })
         .collect()
@@ -362,7 +362,7 @@ fn correlate_quote_data(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use market_protocol::{Market, Symbol};
+    use market_protocol::v1::Market;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -370,7 +370,7 @@ mod tests {
     const FIXTURE_TS: i64 = 1_787_904_896_000; // 2026-08-28 16:14:56 +08:00
 
     fn a_symbol(code: &str) -> Symbol {
-        Symbol::new(Market::A, code)
+        crate::symbol::symbol(Market::A, code)
     }
 
     /// 构造一条最少 38 个字段的腾讯响应行。
@@ -414,17 +414,20 @@ mod tests {
 
         let (code, quote) = &parsed[0];
         assert_eq!(code, "560010");
-        assert_eq!(quote.ts, FIXTURE_TS);
-        assert_eq!(quote.price, 3.208);
-        assert_eq!(quote.open, 3.211);
-        assert_eq!(quote.high, 3.245);
-        assert_eq!(quote.low, 3.204);
-        assert_eq!(quote.pre_close, 3.220);
-        assert_eq!(quote.volume, 132_886_000.0);
-        assert_eq!(quote.amount, 428_272_326.0);
+        assert_eq!(quote.ts, Some(FIXTURE_TS));
+        assert_eq!(quote.price, Some(3.208));
+        assert_eq!(quote.open, Some(3.211));
+        assert_eq!(quote.high, Some(3.245));
+        assert_eq!(quote.low, Some(3.204));
+        assert_eq!(quote.pre_close, Some(3.220));
+        assert_eq!(quote.volume, Some(132_886_000.0));
+        assert_eq!(quote.amount, Some(428_272_326.0));
         assert_eq!(quote.in_vol, Some(69_090_700.0));
         assert_eq!(quote.out_vol, Some(63_795_300.0));
-        assert_eq!(quote.in_vol.unwrap() + quote.out_vol.unwrap(), quote.volume);
+        assert_eq!(
+            quote.in_vol.unwrap() + quote.out_vol.unwrap(),
+            quote.volume.unwrap()
+        );
     }
 
     #[test]
@@ -436,11 +439,11 @@ mod tests {
         let parsed = parse_tencent(&body, DAY_START_560010).unwrap();
         let (code, quote) = &parsed[0];
         assert_eq!(code, "560010");
-        assert_eq!(quote.ts, FIXTURE_TS);
-        assert_eq!(quote.volume, 132_886_000.0);
+        assert_eq!(quote.ts, Some(FIXTURE_TS));
+        assert_eq!(quote.volume, Some(132_886_000.0));
         assert_eq!(quote.in_vol, Some(69_090_700.0));
         assert_eq!(quote.out_vol, Some(63_795_300.0));
-        assert_eq!(quote.amount, 428_270_000.0); // 38 字段回退到展示值 42827 万
+        assert_eq!(quote.amount, Some(428_270_000.0)); // 38 字段回退到展示值 42827 万
     }
 
     #[test]
@@ -460,7 +463,7 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].0, "560010");
         assert_eq!(parsed[1].0, "000001");
-        assert_eq!(parsed[1].1.price, 10.50);
+        assert_eq!(parsed[1].1.price, Some(10.50));
     }
 
     #[test]
@@ -516,8 +519,8 @@ mod tests {
                 "42827",
             );
             let (_, quote) = parse_tencent(&body, DAY_START_560010).unwrap().remove(0);
-            assert_eq!(quote.price, 0.0);
-            assert_eq!(quote.volume, 0.0); // 停牌 / 无成交
+            assert_eq!(quote.price, Some(0.0));
+            assert_eq!(quote.volume, Some(0.0)); // 停牌 / 无成交
         }
     }
 
@@ -673,8 +676,8 @@ mod tests {
         let parsed =
             parse_tencent_with_snapshot(&format!("{second}\n{first}"), DAY_START_560010).unwrap();
         let data = correlate_quote_data(&mock_symbols, parsed).unwrap();
-        assert_eq!(data[0].quote.price, 3.208);
-        assert_eq!(data[1].quote.price, 10.50);
+        assert_eq!(data[0].quote.price, Some(3.208));
+        assert_eq!(data[1].quote.price, Some(10.50));
     }
 
     #[tokio::test]
@@ -731,6 +734,6 @@ mod tests {
             "42827",
         );
         let (_, quote) = parse_tencent(&body, 0).unwrap().remove(0);
-        assert_eq!(quote.ts, FIXTURE_TS);
+        assert_eq!(quote.ts, Some(FIXTURE_TS));
     }
 }

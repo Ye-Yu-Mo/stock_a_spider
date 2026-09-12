@@ -1,6 +1,4 @@
-use market_protocol::message::MarketMessage;
-use market_protocol::types::Tick;
-use market_protocol::{Market, Symbol};
+use market_protocol::v1::{Market, Tick};
 use std::time::Duration;
 use stock_a_spider::config::ReconnectBackoff;
 use stock_a_spider::metrics::MetricsServer;
@@ -26,18 +24,17 @@ async fn metrics_endpoint_exposes_best_effort_health_snapshot() {
     let server = MetricsServer::bind("127.0.0.1:0", client.clone())
         .await
         .unwrap();
-    client.send(MarketMessage::Tick {
-        symbol: Symbol::new(Market::A, "560010"),
-        data: Tick {
-            ts: 1,
-            price: 1.0,
-            volume: 1.0,
-            buy_price: None,
-            sell_price: None,
-            inout_flag: None,
-            serial: 1,
-        },
-    });
+    let symbol = stock_a_spider::symbol::symbol(Market::A, "560010");
+    let tick = Tick {
+        ts: Some(1),
+        price: Some(1.0),
+        volume: Some(1.0),
+        buy_price: None,
+        sell_price: None,
+        inout_flag: None,
+        serial: Some(1),
+    };
+    client.send_tick(&symbol, &tick);
 
     let response = tokio::time::timeout(Duration::from_secs(1), request(server.addr(), "/metrics"))
         .await

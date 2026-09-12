@@ -1,15 +1,45 @@
-//! 本地 mock WS server 集成测试：验证 PushClient 按消息帧发送。
+//! 本地 mock WS server 集成测试：验证 PushClient 按 protobuf binary 消息帧发送。
 
 use futures_util::StreamExt;
-use market_protocol::message::MarketMessage;
-use market_protocol::types::{Kline, Level, Period, Quote, QuoteSnapshot, Tick};
-use market_protocol::{Market, Symbol};
+use market_protocol::v1::{
+    Kline, Level, Market, Period, Quote, QuoteSnapshot, Symbol, Tick, TransportFrame,
+    market_envelope, transport_frame,
+};
+use prost::Message as _;
 use std::time::Duration;
 use stock_a_spider::config::ReconnectBackoff;
 use stock_a_spider::push::PushClient;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, accept_async};
+
+fn symbol() -> Symbol {
+    stock_a_spider::symbol::symbol(Market::A, "560010")
+}
+
+/// 从 `TransportFrame` 提取行情载荷种类，供断言消息顺序。
+fn frame_kind(frame: &TransportFrame) -> &'static str {
+    match &frame.payload {
+        Some(transport_frame::Payload::Market(envelope)) => match &envelope.payload {
+            Some(market_envelope::Payload::Quote(_)) => "quote",
+            Some(market_envelope::Payload::Tick(_)) => "tick",
+            Some(market_envelope::Payload::Kline(_)) => "kline",
+            Some(market_envelope::Payload::QuoteSnapshot(_)) => "quote_snapshot",
+            None => "unknown",
+        },
+        _ => "unknown",
+    }
+}
+
+fn tick_serial(frame: &TransportFrame) -> i64 {
+    match &frame.payload {
+        Some(transport_frame::Payload::Market(envelope)) => match &envelope.payload {
+            Some(market_envelope::Payload::Tick(tick)) => tick.serial.expect("tick serial present"),
+            other => panic!("expected tick, got {other:?}"),
+        },
+        _ => panic!("expected market frame"),
+    }
+}
 
 #[tokio::test]
 async fn mock_webserver_receives_quote_tick_kline_in_order() {
@@ -20,16 +50,18 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept ws");
         let mut ws: WebSocketStream<TcpStream> = accept_async(stream).await.expect("ws handshake");
-        let mut texts = Vec::new();
-        while texts.len() < 4 {
+        let mut frames = Vec::new();
+        while frames.len() < 4 {
             match ws.next().await {
-                Some(Ok(Message::Text(text))) => texts.push(text.to_string()),
+                Some(Ok(Message::Binary(bytes))) => {
+                    frames.push(TransportFrame::decode(&bytes[..]).expect("decode frame"));
+                }
                 Some(Ok(_)) => {}
                 Some(Err(err)) => panic!("ws read error: {err}"),
                 None => break,
             }
         }
-        texts
+        frames
     });
 
     let client = PushClient::new(
@@ -41,67 +73,67 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
         },
     );
 
-    let symbol = Symbol::new(Market::A, "560010");
+    let symbol = symbol();
     let health = client.health();
-    client.send(MarketMessage::Quote {
-        symbol: symbol.clone(),
-        data: Quote {
-            ts: 1_787_880_600_000,
-            price: 3.2,
-            open: 3.1,
-            high: 3.3,
-            low: 3.0,
-            pre_close: 3.0,
-            volume: 100.0,
-            amount: 320.0,
+    client.send_quote(
+        &symbol,
+        &Quote {
+            ts: Some(1_787_880_600_000),
+            price: Some(3.2),
+            open: Some(3.1),
+            high: Some(3.3),
+            low: Some(3.0),
+            pre_close: Some(3.0),
+            volume: Some(100.0),
+            amount: Some(320.0),
             in_vol: None,
             out_vol: None,
         },
-    });
-    client.send(MarketMessage::Tick {
-        symbol: symbol.clone(),
-        data: Tick {
-            ts: 1_787_880_600_000,
-            price: 3.2,
-            volume: 100.0,
+    );
+    client.send_tick(
+        &symbol,
+        &Tick {
+            ts: Some(1_787_880_600_000),
+            price: Some(3.2),
+            volume: Some(100.0),
             buy_price: None,
             sell_price: None,
             inout_flag: None,
-            serial: 1,
+            serial: Some(1),
         },
-    });
-    client.send(MarketMessage::Kline {
-        symbol: symbol.clone(),
-        data: Kline {
-            ts: 1_787_880_600_000,
-            period: Period::M1,
-            open: 3.1,
-            high: 3.3,
-            low: 3.0,
-            close: 3.2,
-            volume: 100.0,
-            amount: 320.0,
+    );
+    client.send_kline(
+        &symbol,
+        &Kline {
+            ts: Some(1_787_880_600_000),
+            period: Some(Period::M1 as i32),
+            open: Some(3.1),
+            high: Some(3.3),
+            low: Some(3.0),
+            close: Some(3.2),
+            volume: Some(100.0),
+            amount: Some(320.0),
             turnover: None,
             pre_close: None,
         },
-    });
+    );
 
-    client.send(MarketMessage::QuoteSnapshot {
-        symbol: symbol.clone(),
-        data: QuoteSnapshot {
-            ts: 1_787_880_600_000,
+    client.send_snapshot(
+        &symbol,
+        &QuoteSnapshot {
+            ts: Some(1_787_880_600_000),
             bids: vec![Level {
-                price: 3.19,
-                volume: 100.0,
+                price: Some(3.19),
+                volume: Some(100.0),
             }],
             asks: vec![Level {
-                price: 3.21,
-                volume: 200.0,
+                price: Some(3.21),
+                volume: Some(200.0),
             }],
         },
-    });
+    );
 
-    let texts = tokio::time::timeout(Duration::from_secs(3), server)
+    let frames = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("mock ws server timeout")
         .expect("mock ws server panicked");
@@ -118,38 +150,30 @@ async fn mock_webserver_receives_quote_tick_kline_in_order() {
     assert_eq!(health.connect_failures(), 0);
     assert_eq!(health.dropped(), 0);
 
-    assert_eq!(texts.len(), 4);
-    let kinds: Vec<&str> = texts
-        .iter()
-        .map(|text| {
-            let msg: MarketMessage = serde_json::from_str(text).expect("valid market message");
-            match msg {
-                MarketMessage::Quote { .. } => "quote",
-                MarketMessage::Tick { .. } => "tick",
-                MarketMessage::Kline { .. } => "kline",
-                MarketMessage::QuoteSnapshot { .. } => "quote_snapshot",
-            }
-        })
-        .collect();
+    assert_eq!(frames.len(), 4);
+    let kinds: Vec<&str> = frames.iter().map(frame_kind).collect();
     assert_eq!(kinds, vec!["quote", "tick", "kline", "quote_snapshot"]);
-    match serde_json::from_str::<MarketMessage>(&texts[3]).expect("valid snapshot") {
-        MarketMessage::QuoteSnapshot { data, .. } => {
-            assert_eq!(
-                data.bids[0],
-                Level {
-                    price: 3.19,
-                    volume: 100.0
-                }
-            );
-            assert_eq!(
-                data.asks[0],
-                Level {
-                    price: 3.21,
-                    volume: 200.0
-                }
-            );
-        }
-        other => panic!("expected quote snapshot, got {other:?}"),
+    match &frames[3].payload {
+        Some(transport_frame::Payload::Market(envelope)) => match &envelope.payload {
+            Some(market_envelope::Payload::QuoteSnapshot(snapshot)) => {
+                assert_eq!(
+                    snapshot.bids[0],
+                    Level {
+                        price: Some(3.19),
+                        volume: Some(100.0)
+                    }
+                );
+                assert_eq!(
+                    snapshot.asks[0],
+                    Level {
+                        price: Some(3.21),
+                        volume: Some(200.0)
+                    }
+                );
+            }
+            other => panic!("expected quote snapshot, got {other:?}"),
+        },
+        other => panic!("expected market frame, got {other:?}"),
     }
 }
 
@@ -166,7 +190,9 @@ async fn reconnect_continues_serial_without_reset() {
         let mut ws: WebSocketStream<TcpStream> =
             accept_async(stream).await.expect("first ws handshake");
         let first = match ws.next().await {
-            Some(Ok(Message::Text(text))) => text.to_string(),
+            Some(Ok(Message::Binary(bytes))) => {
+                TransportFrame::decode(&bytes[..]).expect("decode first frame")
+            }
             other => panic!("unexpected first frame: {other:?}"),
         };
         first_tx.send(first).expect("send first frame");
@@ -177,7 +203,9 @@ async fn reconnect_continues_serial_without_reset() {
         let mut ws: WebSocketStream<TcpStream> =
             accept_async(stream).await.expect("second ws handshake");
         match ws.next().await {
-            Some(Ok(Message::Text(text))) => text.to_string(),
+            Some(Ok(Message::Binary(bytes))) => {
+                TransportFrame::decode(&bytes[..]).expect("decode second frame")
+            }
             other => panic!("unexpected second frame: {other:?}"),
         }
     });
@@ -190,20 +218,17 @@ async fn reconnect_continues_serial_without_reset() {
             factor: 1.0,
         },
     );
-    let symbol = Symbol::new(Market::A, "560010");
+    let symbol = symbol();
     let health = client.health();
 
-    let tick_msg = |serial: i64| MarketMessage::Tick {
-        symbol: symbol.clone(),
-        data: Tick {
-            ts: 1_787_880_600_000 + serial,
-            price: 3.2,
-            volume: 1.0,
-            buy_price: None,
-            sell_price: None,
-            inout_flag: None,
-            serial,
-        },
+    let tick = |serial: i64| Tick {
+        ts: Some(1_787_880_600_000 + serial),
+        price: Some(3.2),
+        volume: Some(1.0),
+        buy_price: None,
+        sell_price: None,
+        inout_flag: None,
+        serial: Some(serial),
     };
 
     // 等待首次连接成功，记录基线，用于区分“首次连接”和“断线重连”。
@@ -216,7 +241,7 @@ async fn reconnect_continues_serial_without_reset() {
     assert!(health.reconnects() >= 1, "initial ws connect should happen");
     let initial_connections = health.reconnects();
 
-    client.send(tick_msg(1));
+    client.send_tick(&symbol, &tick(1));
     let first = tokio::time::timeout(Duration::from_secs(3), first_rx)
         .await
         .expect("first frame timeout")
@@ -236,7 +261,7 @@ async fn reconnect_continues_serial_without_reset() {
     );
 
     // 重连成功后，serial 继续递增，不回退到 1。
-    client.send(tick_msg(2));
+    client.send_tick(&symbol, &tick(2));
     let second = tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .expect("second frame timeout")
@@ -245,12 +270,4 @@ async fn reconnect_continues_serial_without_reset() {
     assert_eq!(health.failed(), 0);
     assert_eq!(health.connect_failures(), 0);
     assert!(health.read_failures() >= 1);
-}
-
-fn tick_serial(text: &str) -> i64 {
-    let msg: MarketMessage = serde_json::from_str(text).expect("valid tick message");
-    match msg {
-        MarketMessage::Tick { data, .. } => data.serial,
-        other => panic!("expected tick, got {other:?}"),
-    }
 }

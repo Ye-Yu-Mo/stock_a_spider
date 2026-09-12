@@ -6,7 +6,7 @@
 //! - 东财 f49 外盘解析后与腾讯外盘一致。
 
 use encoding_rs::GBK;
-use market_protocol::{Market, Symbol};
+use market_protocol::v1::Market;
 use stock_a_spider::source::QuoteSource;
 use stock_a_spider::source::eastmoney::parse_eastmoney;
 use stock_a_spider::source::sina::{SinaSource, parse_sina, parse_sina_with_snapshot};
@@ -35,20 +35,20 @@ fn three_sources_real_fixtures_agree_within_volume_precision() {
     let (_, e) = parse_eastmoney(e_body).unwrap().unwrap();
 
     for (name, q) in [("tencent", &t), ("sina", &s), ("eastmoney", &e)] {
-        assert_eq!(q.price, 3.208, "{name} price");
-        assert_eq!(q.open, 3.211, "{name} open");
-        assert_eq!(q.high, 3.245, "{name} high");
-        assert_eq!(q.low, 3.204, "{name} low");
-        assert_eq!(q.pre_close, 3.220, "{name} pre_close");
-        assert_eq!(q.amount, 428_272_326.0, "{name} amount");
+        assert_eq!(q.price, Some(3.208), "{name} price");
+        assert_eq!(q.open, Some(3.211), "{name} open");
+        assert_eq!(q.high, Some(3.245), "{name} high");
+        assert_eq!(q.low, Some(3.204), "{name} low");
+        assert_eq!(q.pre_close, Some(3.220), "{name} pre_close");
+        assert_eq!(q.amount, Some(428_272_326.0), "{name} amount");
     }
 
     // 腾讯/东财 volume 同源同值；新浪精确到股，允许 ±100 股粒度差。
-    assert_eq!(t.volume, 132_886_000.0);
-    assert_eq!(e.volume, 132_886_000.0);
+    assert_eq!(t.volume, Some(132_886_000.0));
+    assert_eq!(e.volume, Some(132_886_000.0));
     assert!(
-        (t.volume - s.volume).abs() <= 100.0,
-        "tencent/sina volume diff too large: {} vs {}",
+        (t.volume.unwrap() - s.volume.unwrap()).abs() <= 100.0,
+        "tencent/sina volume diff too large: {:?} vs {:?}",
         t.volume,
         s.volume
     );
@@ -64,9 +64,12 @@ fn three_sources_real_fixtures_agree_within_volume_precision() {
     assert_eq!(s.out_vol, None);
 
     // 真实 fixture 抓取时间不同，但同一交易日即可。
-    assert!((t.ts - s.ts).abs() < 86_400_000, "tencent/sina same day");
     assert!(
-        (t.ts - e.ts).abs() < 86_400_000,
+        (t.ts.unwrap() - s.ts.unwrap()).abs() < 86_400_000,
+        "tencent/sina same day"
+    );
+    assert!(
+        (t.ts.unwrap() - e.ts.unwrap()).abs() < 86_400_000,
         "tencent/eastmoney same day"
     );
 }
@@ -88,10 +91,30 @@ fn tencent_and_sina_book_snapshots_have_five_levels_and_matching_volumes() {
     // 两个源单位均已归一为股；采样时刻不同，价格允许随行情变化。
     assert_eq!(t_snapshot.bids[0].volume, s_snapshot.bids[0].volume);
     assert_eq!(t_snapshot.asks[0].volume, s_snapshot.asks[0].volume);
-    assert!(t_snapshot.bids.iter().all(|level| level.price > 0.0));
-    assert!(t_snapshot.asks.iter().all(|level| level.price > 0.0));
-    assert!(s_snapshot.bids.iter().all(|level| level.price > 0.0));
-    assert!(s_snapshot.asks.iter().all(|level| level.price > 0.0));
+    assert!(
+        t_snapshot
+            .bids
+            .iter()
+            .all(|level| level.price.is_some_and(|p| p > 0.0))
+    );
+    assert!(
+        t_snapshot
+            .asks
+            .iter()
+            .all(|level| level.price.is_some_and(|p| p > 0.0))
+    );
+    assert!(
+        s_snapshot
+            .bids
+            .iter()
+            .all(|level| level.price.is_some_and(|p| p > 0.0))
+    );
+    assert!(
+        s_snapshot
+            .asks
+            .iter()
+            .all(|level| level.price.is_some_and(|p| p > 0.0))
+    );
 }
 
 #[tokio::test]
@@ -108,7 +131,7 @@ async fn public_batch_sources_reject_duplicate_codes() {
         .await;
     let t_source = TencentSource::new(t_mock.uri());
     let t_error = t_source
-        .fetch_quotes(&[Symbol::new(Market::A, "560010")])
+        .fetch_quotes(&[stock_a_spider::symbol::symbol(Market::A, "560010")])
         .await
         .expect_err("Tencent duplicate code must fail");
     assert!(matches!(
@@ -128,7 +151,7 @@ async fn public_batch_sources_reject_duplicate_codes() {
         .await;
     let s_source = SinaSource::new(s_mock.uri());
     let s_error = s_source
-        .fetch_quotes(&[Symbol::new(Market::A, "560010")])
+        .fetch_quotes(&[stock_a_spider::symbol::symbol(Market::A, "560010")])
         .await
         .expect_err("Sina duplicate code must fail");
     assert!(matches!(

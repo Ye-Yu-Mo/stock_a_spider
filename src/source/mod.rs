@@ -45,8 +45,7 @@ pub use tencent::TencentSource;
 
 use chrono::{FixedOffset, NaiveDate, TimeZone};
 use encoding_rs::GBK;
-use market_protocol::Symbol;
-use market_protocol::types::{Quote, QuoteSnapshot};
+use market_protocol::v1::{Quote, QuoteSnapshot, Symbol};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -180,7 +179,7 @@ pub(crate) fn cn_datetime_to_epoch_ms(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use market_protocol::types::Quote;
+    use market_protocol::v1::Quote;
 
     /// 最小可故障 mock：M2 fallback 测试会注入这类实现。
     #[derive(Debug, Clone)]
@@ -205,21 +204,21 @@ mod tests {
     #[tokio::test]
     async fn trait_object_fallback_chain_can_be_constructed_and_called() {
         let quote = Quote {
-            ts: 1_787_904_896_000,
-            price: 3.208,
-            open: 3.211,
-            high: 3.245,
-            low: 3.204,
-            pre_close: 3.220,
-            volume: 132_886_000.0,
-            amount: 428_272_326.0,
+            ts: Some(1_787_904_896_000),
+            price: Some(3.208),
+            open: Some(3.211),
+            high: Some(3.245),
+            low: Some(3.204),
+            pre_close: Some(3.220),
+            volume: Some(132_886_000.0),
+            amount: Some(428_272_326.0),
             in_vol: Some(69_090_700.0),
             out_vol: Some(63_795_300.0),
         };
 
         let chain: Vec<Box<dyn QuoteSource>> = vec![
             Box::new(MockQuoteSource {
-                result: Ok(vec![quote.clone()]),
+                result: Ok(vec![quote]),
             }),
             Box::new(MockQuoteSource {
                 result: Err(SourceError::Transport("mock down".into())),

@@ -1,9 +1,14 @@
 //! psql 持久化：schema 迁移 + 幂等写入 + 保留策略。
 //!
 //! 落库是行情管道的真理来源；`ticks` 表注释明确为“轮询样本序列，非逐笔”。
+//!
+//! 协议类型（prost 生成）字段是 `Option<T>`：落库时直接 bind `Option`（None 由 NOT NULL
+//! 约束拒绝，spider 内部保证行情字段恒为 Some）；市场/周期字符串映射收敛在 [`crate::symbol`]。
 
-use market_protocol::types::{Kline, Period, Quote, Tick};
-use market_protocol::{Market, Symbol};
+use crate::symbol::{
+    code_of, market_from_str, market_of, market_to_str, period_from_str, period_to_str, symbol,
+};
+use market_protocol::v1::{Kline, Period, Quote, Symbol, Tick};
 use sqlx::postgres::{PgConnection, PgPoolOptions};
 use sqlx::{PgPool, Row};
 
@@ -39,17 +44,17 @@ pub struct KlineRecord {
 
 impl KlineRecord {
     pub fn into_parts(self) -> Result<(Symbol, Period, Kline), String> {
-        let symbol = Symbol::new(market_from_str(&self.market)?, self.code);
+        let symbol = symbol(market_from_str(&self.market)?, self.code);
         let period = period_from_str(&self.period)?;
         let kline = Kline {
-            ts: self.ts,
-            period,
-            open: self.open,
-            high: self.high,
-            low: self.low,
-            close: self.close,
-            volume: self.volume,
-            amount: self.amount,
+            ts: Some(self.ts),
+            period: Some(period as i32),
+            open: Some(self.open),
+            high: Some(self.high),
+            low: Some(self.low),
+            close: Some(self.close),
+            volume: Some(self.volume),
+            amount: Some(self.amount),
             turnover: self.turnover,
             pre_close: self.pre_close,
         };
@@ -116,8 +121,8 @@ impl Db {
             "INSERT INTO symbols (market, code) VALUES ($1, $2) \
              ON CONFLICT (market, code) DO UPDATE SET updated_at = now()",
         )
-        .bind(market_to_str(symbol.market))
-        .bind(&symbol.code)
+        .bind(market_to_str(market_of(symbol)))
+        .bind(code_of(symbol))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -168,8 +173,8 @@ impl Db {
             "SELECT ts, price, open, high, low, pre_close, volume, amount, in_vol, out_vol \
              FROM quotes WHERE market = $1 AND code = $2",
         )
-        .bind(market_to_str(symbol.market))
-        .bind(&symbol.code)
+        .bind(market_to_str(market_of(symbol)))
+        .bind(code_of(symbol))
         .fetch_optional(&self.pool)
         .await?;
 
@@ -178,14 +183,14 @@ impl Db {
         };
 
         Ok(Some(Quote {
-            ts: row.get("ts"),
-            price: row.get("price"),
-            open: row.get("open"),
-            high: row.get("high"),
-            low: row.get("low"),
-            pre_close: row.get("pre_close"),
-            volume: row.get("volume"),
-            amount: row.get("amount"),
+            ts: Some(row.get("ts")),
+            price: Some(row.get("price")),
+            open: Some(row.get("open")),
+            high: Some(row.get("high")),
+            low: Some(row.get("low")),
+            pre_close: Some(row.get("pre_close")),
+            volume: Some(row.get("volume")),
+            amount: Some(row.get("amount")),
             in_vol: row.get("in_vol"),
             out_vol: row.get("out_vol"),
         }))
@@ -197,8 +202,8 @@ impl Db {
             "SELECT COALESCE(MAX(serial), 0) FROM ticks \
              WHERE market = $1 AND code = $2 AND ts >= $3 AND ts < $3 + 86400000",
         )
-        .bind(market_to_str(symbol.market))
-        .bind(&symbol.code)
+        .bind(market_to_str(market_of(symbol)))
+        .bind(code_of(symbol))
         .bind(day_start)
         .fetch_one(&self.pool)
         .await?;
@@ -217,8 +222,8 @@ impl Db {
              WHERE market = $1 AND code = $2 AND period = $3 \
              ORDER BY ts DESC LIMIT 1",
         )
-        .bind(market_to_str(symbol.market))
-        .bind(&symbol.code)
+        .bind(market_to_str(market_of(symbol)))
+        .bind(code_of(symbol))
         .bind(period_to_str(period))
         .fetch_optional(&self.pool)
         .await?;
@@ -306,8 +311,8 @@ async fn insert_tick_with_conn(
          VALUES ($1, $2, $3, $4, $5, $6) \
          ON CONFLICT (market, code, ts, serial) DO NOTHING",
     )
-    .bind(market_to_str(symbol.market))
-    .bind(&symbol.code)
+    .bind(market_to_str(market_of(symbol)))
+    .bind(code_of(symbol))
     .bind(tick.ts)
     .bind(tick.serial)
     .bind(tick.price)
@@ -339,8 +344,8 @@ async fn upsert_quote_with_conn(
            out_vol = EXCLUDED.out_vol, \
            updated_at = now()",
     )
-    .bind(market_to_str(symbol.market))
-    .bind(&symbol.code)
+    .bind(market_to_str(market_of(symbol)))
+    .bind(code_of(symbol))
     .bind(quote.ts)
     .bind(quote.price)
     .bind(quote.open)
@@ -361,6 +366,10 @@ async fn upsert_kline_with_conn(
     symbol: &Symbol,
     kline: &Kline,
 ) -> Result<(), sqlx::Error> {
+    let period = kline
+        .period
+        .and_then(|v| Period::try_from(v).ok())
+        .unwrap_or(Period::Unspecified);
     sqlx::query(
         "INSERT INTO klines \
            (market, code, period, ts, open, high, low, close, volume, amount, turnover, pre_close) \
@@ -375,9 +384,9 @@ async fn upsert_kline_with_conn(
            turnover = EXCLUDED.turnover, \
            pre_close = EXCLUDED.pre_close",
     )
-    .bind(market_to_str(symbol.market))
-    .bind(&symbol.code)
-    .bind(period_to_str(kline.period))
+    .bind(market_to_str(market_of(symbol)))
+    .bind(code_of(symbol))
+    .bind(period_to_str(period))
     .bind(kline.ts)
     .bind(kline.open)
     .bind(kline.high)
@@ -394,79 +403,4 @@ async fn upsert_kline_with_conn(
 
 fn quote_identifier(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
-}
-
-/// 市场转为表内稳定字符串。
-pub(crate) fn market_to_str(market: Market) -> &'static str {
-    match market {
-        Market::A => "A",
-        Market::Tw => "Tw",
-        Market::Crypto => "Crypto",
-    }
-}
-
-fn market_from_str(s: &str) -> Result<Market, String> {
-    match s {
-        "A" => Ok(Market::A),
-        "Tw" => Ok(Market::Tw),
-        "Crypto" => Ok(Market::Crypto),
-        other => Err(format!("未知市场: {other}")),
-    }
-}
-
-/// 周期转为表内稳定字符串（与 serde rename 一致）。
-pub(crate) fn period_to_str(period: Period) -> &'static str {
-    match period {
-        Period::M1 => "1m",
-        Period::M5 => "5m",
-        Period::M15 => "15m",
-        Period::M30 => "30m",
-        Period::M60 => "60m",
-        Period::D1 => "1d",
-        Period::W1 => "1w",
-        Period::Month1 => "1M",
-    }
-}
-
-fn period_from_str(s: &str) -> Result<Period, String> {
-    match s {
-        "1m" => Ok(Period::M1),
-        "5m" => Ok(Period::M5),
-        "15m" => Ok(Period::M15),
-        "30m" => Ok(Period::M30),
-        "60m" => Ok(Period::M60),
-        "1d" => Ok(Period::D1),
-        "1w" => Ok(Period::W1),
-        "1M" => Ok(Period::Month1),
-        other => Err(format!("未知周期: {other}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn period_strings_match_serde_renames() {
-        for (period, text) in [
-            (Period::M1, "1m"),
-            (Period::M5, "5m"),
-            (Period::M15, "15m"),
-            (Period::M30, "30m"),
-            (Period::M60, "60m"),
-            (Period::D1, "1d"),
-            (Period::W1, "1w"),
-            (Period::Month1, "1M"),
-        ] {
-            assert_eq!(period_to_str(period), text);
-            assert_eq!(period_from_str(text).unwrap(), period);
-        }
-    }
-
-    #[test]
-    fn market_strings_round_trip() {
-        for market in [Market::A, Market::Tw, Market::Crypto] {
-            assert_eq!(market_from_str(market_to_str(market)).unwrap(), market);
-        }
-    }
 }

@@ -1,6 +1,5 @@
 use encoding_rs::GBK;
-use market_protocol::types::Level;
-use market_protocol::{Market, Symbol};
+use market_protocol::v1::{Level, Market, Symbol};
 use stock_a_spider::source::QuoteSource;
 use stock_a_spider::source::sina::{SinaSource, parse_sina_with_snapshot};
 use stock_a_spider::source::tencent::{TencentSource, parse_tencent_with_snapshot};
@@ -12,6 +11,10 @@ fn decode_gbk(bytes: &[u8]) -> String {
     text.into_owned()
 }
 
+fn symbol(code: &str) -> Symbol {
+    stock_a_spider::symbol::symbol(Market::A, code)
+}
+
 #[test]
 fn tencent_fixture_parses_five_book_levels() {
     let body = decode_gbk(include_bytes!("fixtures/tencent_560010.gbk"));
@@ -20,30 +23,30 @@ fn tencent_fixture_parses_five_book_levels() {
         .remove(0);
 
     assert_eq!(code, "560010");
-    assert_eq!(quote.price, 3.208);
+    assert_eq!(quote.price, Some(3.208));
     assert_eq!(snapshot.ts, quote.ts);
     assert_eq!(
         snapshot.bids,
         vec![
             Level {
-                price: 3.207,
-                volume: 35_500.0
+                price: Some(3.207),
+                volume: Some(35_500.0)
             },
             Level {
-                price: 3.206,
-                volume: 2_400.0
+                price: Some(3.206),
+                volume: Some(2_400.0)
             },
             Level {
-                price: 3.205,
-                volume: 62_300.0
+                price: Some(3.205),
+                volume: Some(62_300.0)
             },
             Level {
-                price: 3.204,
-                volume: 5_300.0
+                price: Some(3.204),
+                volume: Some(5_300.0)
             },
             Level {
-                price: 3.203,
-                volume: 63_200.0
+                price: Some(3.203),
+                volume: Some(63_200.0)
             },
         ]
     );
@@ -51,24 +54,24 @@ fn tencent_fixture_parses_five_book_levels() {
         snapshot.asks,
         vec![
             Level {
-                price: 3.208,
-                volume: 167_100.0
+                price: Some(3.208),
+                volume: Some(167_100.0)
             },
             Level {
-                price: 3.211,
-                volume: 21_000.0
+                price: Some(3.211),
+                volume: Some(21_000.0)
             },
             Level {
-                price: 3.212,
-                volume: 62_500.0
+                price: Some(3.212),
+                volume: Some(62_500.0)
             },
             Level {
-                price: 3.213,
-                volume: 98_300.0
+                price: Some(3.213),
+                volume: Some(98_300.0)
             },
             Level {
-                price: 3.214,
-                volume: 97_300.0
+                price: Some(3.214),
+                volume: Some(97_300.0)
             },
         ]
     );
@@ -82,30 +85,30 @@ fn sina_fixture_parses_five_book_levels_in_share_units() {
         .remove(0);
 
     assert_eq!(code, "560010");
-    assert_eq!(quote.price, 3.208);
+    assert_eq!(quote.price, Some(3.208));
     assert_eq!(snapshot.ts, quote.ts);
     assert_eq!(
         snapshot.bids,
         vec![
             Level {
-                price: 3.207,
-                volume: 35_500.0
+                price: Some(3.207),
+                volume: Some(35_500.0)
             },
             Level {
-                price: 3.207,
-                volume: 2_400.0
+                price: Some(3.207),
+                volume: Some(2_400.0)
             },
             Level {
-                price: 3.206,
-                volume: 62_300.0
+                price: Some(3.206),
+                volume: Some(62_300.0)
             },
             Level {
-                price: 3.205,
-                volume: 5_300.0
+                price: Some(3.205),
+                volume: Some(5_300.0)
             },
             Level {
-                price: 3.204,
-                volume: 63_200.0
+                price: Some(3.204),
+                volume: Some(63_200.0)
             },
         ]
     );
@@ -113,24 +116,24 @@ fn sina_fixture_parses_five_book_levels_in_share_units() {
         snapshot.asks,
         vec![
             Level {
-                price: 3.208,
-                volume: 167_100.0
+                price: Some(3.208),
+                volume: Some(167_100.0)
             },
             Level {
-                price: 3.208,
-                volume: 21_000.0
+                price: Some(3.208),
+                volume: Some(21_000.0)
             },
             Level {
-                price: 3.211,
-                volume: 62_500.0
+                price: Some(3.211),
+                volume: Some(62_500.0)
             },
             Level {
-                price: 3.212,
-                volume: 98_300.0
+                price: Some(3.212),
+                volume: Some(98_300.0)
             },
             Level {
-                price: 3.213,
-                volume: 97_300.0
+                price: Some(3.213),
+                volume: Some(97_300.0)
             },
         ]
     );
@@ -174,29 +177,29 @@ fn sina_standard_layout_maps_price_and_volume_pairs() {
     assert_eq!(
         snapshot.bids[0],
         Level {
-            price: 3.19,
-            volume: 100.0
+            price: Some(3.19),
+            volume: Some(100.0)
         }
     );
     assert_eq!(
         snapshot.bids[4],
         Level {
-            price: 3.15,
-            volume: 500.0
+            price: Some(3.15),
+            volume: Some(500.0)
         }
     );
     assert_eq!(
         snapshot.asks[0],
         Level {
-            price: 3.21,
-            volume: 600.0
+            price: Some(3.21),
+            volume: Some(600.0)
         }
     );
     assert_eq!(
         snapshot.asks[4],
         Level {
-            price: 3.25,
-            volume: 1000.0
+            price: Some(3.25),
+            volume: Some(1000.0)
         }
     );
 }
@@ -213,7 +216,7 @@ async fn tencent_http_fetch_returns_quote_and_snapshot_together() {
 
     let source = TencentSource::new(mock.uri());
     let data = source
-        .fetch_quote_data(&[Symbol::new(Market::A, "560010")])
+        .fetch_quote_data(&[symbol("560010")])
         .await
         .expect("HTTP fixture should parse");
     assert_eq!(data.len(), 1);
@@ -240,8 +243,8 @@ fn missing_book_levels_are_legal_and_zero_volume_is_preserved() {
     assert_eq!(
         snapshot.bids,
         vec![Level {
-            price: 3.199,
-            volume: 0.0
+            price: Some(3.199),
+            volume: Some(0.0)
         }]
     );
     assert!(snapshot.asks.is_empty());
@@ -272,7 +275,7 @@ async fn sina_http_fetch_returns_snapshot_with_referer_path() {
 
     let source = SinaSource::new(mock.uri());
     let data = source
-        .fetch_quote_data(&[Symbol::new(Market::A, "560010")])
+        .fetch_quote_data(&[symbol("560010")])
         .await
         .expect("HTTP fixture should parse");
     assert_eq!(data.len(), 1);

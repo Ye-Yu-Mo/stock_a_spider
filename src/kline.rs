@@ -5,10 +5,12 @@
 //! - bar 边界按 `Period` 对齐，越界 finalize；
 //! - 收盘后样本归入当日 bar，但已 finalize 的 bar 不再改动；
 //! - 重启用 `klines` 表最新未收 bar seed，避免缺口。
+//!
+//! 协议 `Quote`/`Kline` 的 OHLCV 字段是 `Option<T>`（proto3 optional），但 spider 内
+//! 这些字段恒为 `Some`（源解析/DB NOT NULL 保证）；此处用 `expect` 表达该不变量。
 
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, TimeZone};
-use market_protocol::Symbol;
-use market_protocol::types::{Kline, Period, Quote};
+use market_protocol::v1::{Kline, Period, Quote, Symbol};
 use std::collections::{HashMap, HashSet};
 
 /// 东八区偏移。
@@ -34,58 +36,62 @@ struct Bar {
 
 impl Bar {
     fn update(&mut self, quote: &Quote) {
-        self.high = self.high.max(quote.price);
-        self.low = self.low.min(quote.price);
-        self.close = quote.price;
+        let price = quote.price.expect("quote price present");
+        let volume = quote.volume.expect("quote volume present");
+        let amount = quote.amount.expect("quote amount present");
+
+        self.high = self.high.max(price);
+        self.low = self.low.min(price);
+        self.close = price;
 
         match self.start_volume {
             Some(start) => {
-                let diff = quote.volume - start;
+                let diff = volume - start;
                 if diff >= 0.0 {
                     self.volume = diff;
                 } else {
                     // 源累计量回退（新交易日/源重置）：以当前值为新基线，避免负量。
-                    self.start_volume = Some(quote.volume);
+                    self.start_volume = Some(volume);
                     self.volume = 0.0;
                 }
             }
             None => {
                 // seed 恢复时只知道已聚合 volume，不知道原始起点累计。
                 // 用首个新样本反推基线：起点累计 ≈ 当前累计 - 已聚合 volume。
-                let baseline = (quote.volume - self.volume).max(0.0);
+                let baseline = (volume - self.volume).max(0.0);
                 self.start_volume = Some(baseline);
-                self.volume = quote.volume - baseline;
+                self.volume = volume - baseline;
             }
         }
 
         match self.start_amount {
             Some(start) => {
-                let diff = quote.amount - start;
+                let diff = amount - start;
                 if diff >= 0.0 {
                     self.amount = diff;
                 } else {
-                    self.start_amount = Some(quote.amount);
+                    self.start_amount = Some(amount);
                     self.amount = 0.0;
                 }
             }
             None => {
-                let baseline = (quote.amount - self.amount).max(0.0);
+                let baseline = (amount - self.amount).max(0.0);
                 self.start_amount = Some(baseline);
-                self.amount = quote.amount - baseline;
+                self.amount = amount - baseline;
             }
         }
     }
 
     fn to_kline(&self) -> Kline {
         Kline {
-            ts: self.ts,
-            period: self.period,
-            open: self.open,
-            high: self.high,
-            low: self.low,
-            close: self.close,
-            volume: self.volume,
-            amount: self.amount,
+            ts: Some(self.ts),
+            period: Some(self.period as i32),
+            open: Some(self.open),
+            high: Some(self.high),
+            low: Some(self.low),
+            close: Some(self.close),
+            volume: Some(self.volume),
+            amount: Some(self.amount),
             turnover: None,
             pre_close: None,
         }
@@ -137,15 +143,15 @@ impl KlineAggregator {
         let bar = Bar {
             symbol: symbol.clone(),
             period,
-            ts: kline.ts,
-            open: kline.open,
-            high: kline.high,
-            low: kline.low,
-            close: kline.close,
+            ts: kline.ts.expect("kline ts present"),
+            open: kline.open.expect("kline open present"),
+            high: kline.high.expect("kline high present"),
+            low: kline.low.expect("kline low present"),
+            close: kline.close.expect("kline close present"),
             start_volume: None,
-            volume: kline.volume,
+            volume: kline.volume.expect("kline volume present"),
             start_amount: None,
-            amount: kline.amount,
+            amount: kline.amount.expect("kline amount present"),
         };
         self.bars.insert((symbol, period), bar);
     }
@@ -154,7 +160,7 @@ impl KlineAggregator {
     ///
     /// 同一交易日已收盘（调用过 `finalize_all`/`finalize_day`）后的样本不再改动已收 bar。
     pub fn feed(&mut self, symbol: &Symbol, quote: &Quote) -> Vec<Kline> {
-        let day = cn_day_start(quote.ts);
+        let day = cn_day_start(quote.ts.expect("quote ts present"));
         if self.closed_days.contains(&(symbol.clone(), day)) {
             return Vec::new();
         }
@@ -163,7 +169,7 @@ impl KlineAggregator {
         let periods = self.periods.clone();
         for period in periods {
             let key = (symbol.clone(), period);
-            let bar_start = bar_start_for(period, quote.ts);
+            let bar_start = bar_start_for(period, quote.ts.expect("quote ts present"));
 
             if let Some(bar) = self.bars.get(&key) {
                 if bar.ts == bar_start {
@@ -224,17 +230,20 @@ impl KlineAggregator {
     }
 
     fn start_bar(&mut self, symbol: Symbol, period: Period, quote: &Quote) {
+        let price = quote.price.expect("quote price present");
+        let volume = quote.volume.expect("quote volume present");
+        let amount = quote.amount.expect("quote amount present");
         let bar = Bar {
             symbol: symbol.clone(),
             period,
-            ts: bar_start_for(period, quote.ts),
-            open: quote.price,
-            high: quote.price,
-            low: quote.price,
-            close: quote.price,
-            start_volume: Some(quote.volume),
+            ts: bar_start_for(period, quote.ts.expect("quote ts present")),
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            start_volume: Some(volume),
             volume: 0.0,
-            start_amount: Some(quote.amount),
+            start_amount: Some(amount),
             amount: 0.0,
         };
         self.bars.insert((symbol, period), bar);
@@ -264,6 +273,7 @@ pub(crate) fn bar_start_for(period: Period, ts: i64) -> i64 {
         Period::D1 => cn_day_start(ts),
         Period::W1 => cn_week_start(ts),
         Period::Month1 => cn_month_start(ts),
+        Period::Unspecified => ts,
     }
 }
 
@@ -295,22 +305,22 @@ fn cn_month_start(ts: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use market_protocol::{Market, Symbol};
+    use market_protocol::v1::Market;
 
     fn symbol() -> Symbol {
-        Symbol::new(Market::A, "560010")
+        crate::symbol::symbol(Market::A, "560010")
     }
 
     fn quote(ts: i64, price: f64, volume: f64, amount: f64) -> Quote {
         Quote {
-            ts,
-            price,
-            open: price,
-            high: price,
-            low: price,
-            pre_close: price,
-            volume,
-            amount,
+            ts: Some(ts),
+            price: Some(price),
+            open: Some(price),
+            high: Some(price),
+            low: Some(price),
+            pre_close: Some(price),
+            volume: Some(volume),
+            amount: Some(amount),
             in_vol: None,
             out_vol: None,
         }
@@ -333,14 +343,14 @@ mod tests {
         let finalized = agg.feed(&s, &quote(T0 + MIN, 10.8, 1_800.0, 18_000.0));
         assert_eq!(finalized.len(), 1);
         let k = &finalized[0];
-        assert_eq!(k.ts, T0);
-        assert_eq!(k.period, Period::M1);
-        assert_eq!(k.open, 10.0);
-        assert_eq!(k.high, 10.5);
-        assert_eq!(k.low, 10.0);
-        assert_eq!(k.close, 10.5);
-        assert_eq!(k.volume, 500.0);
-        assert_eq!(k.amount, 5_000.0);
+        assert_eq!(k.ts, Some(T0));
+        assert_eq!(k.period, Some(Period::M1 as i32));
+        assert_eq!(k.open, Some(10.0));
+        assert_eq!(k.high, Some(10.5));
+        assert_eq!(k.low, Some(10.0));
+        assert_eq!(k.close, Some(10.5));
+        assert_eq!(k.volume, Some(500.0));
+        assert_eq!(k.amount, Some(5_000.0));
 
         // 新 bar 当前存在。
         assert_eq!(agg.active_bar_count(), 1);
@@ -358,10 +368,9 @@ mod tests {
         // 09:36 触发 09:30-09:35 bar finalize。
         let finalized = agg.feed(&s, &quote(T0 + 6 * MIN, 10.2, 7_000.0, 70_000.0));
         assert_eq!(finalized.len(), 1);
-        assert_eq!(finalized[0].ts, T0);
-        assert_eq!(finalized[0].volume, 1_000.0);
-        // 新 bar 从 09:36 样本开始，volume=0。
-        assert_eq!(finalized[0].close, 10.1);
+        assert_eq!(finalized[0].ts, Some(T0));
+        assert_eq!(finalized[0].volume, Some(1_000.0));
+        assert_eq!(finalized[0].close, Some(10.1));
     }
 
     #[test]
@@ -382,9 +391,9 @@ mod tests {
         agg.feed(&s, &quote(close_ts, 11.5, 3_000.0, 30_000.0));
         let finalized = agg.finalize_day(day_start);
         assert_eq!(finalized.len(), 1);
-        assert_eq!(finalized[0].ts, day_start);
-        assert_eq!(finalized[0].close, 11.5);
-        assert_eq!(finalized[0].volume, 2_000.0);
+        assert_eq!(finalized[0].ts, Some(day_start));
+        assert_eq!(finalized[0].close, Some(11.5));
+        assert_eq!(finalized[0].volume, Some(2_000.0));
 
         // 收盘后样本：不产生新 bar，也不改动已收 bar。
         let after = agg.feed(&s, &quote(close_ts + 60_000, 11.5, 3_000.0, 30_000.0));
@@ -414,14 +423,14 @@ mod tests {
             s.clone(),
             Period::M1,
             Kline {
-                ts: T0,
-                period: Period::M1,
-                open: 10.0,
-                high: 10.5,
-                low: 10.0,
-                close: 10.5,
-                volume: 500.0,
-                amount: 5_000.0,
+                ts: Some(T0),
+                period: Some(Period::M1 as i32),
+                open: Some(10.0),
+                high: Some(10.5),
+                low: Some(10.0),
+                close: Some(10.5),
+                volume: Some(500.0),
+                amount: Some(5_000.0),
                 turnover: None,
                 pre_close: None,
             },
@@ -433,7 +442,7 @@ mod tests {
         // 下一分钟边界 finalize。
         let finalized = agg.feed(&s, &quote(T0 + MIN, 10.7, 1_800.0, 18_000.0));
         assert_eq!(finalized.len(), 1);
-        assert_eq!(finalized[0].volume, 600.0);
-        assert_eq!(finalized[0].amount, 6_000.0);
+        assert_eq!(finalized[0].volume, Some(600.0));
+        assert_eq!(finalized[0].amount, Some(6_000.0));
     }
 }

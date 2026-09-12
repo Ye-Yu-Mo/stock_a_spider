@@ -1,6 +1,5 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
-use market_protocol::types::{Period, Quote};
-use market_protocol::{Market, Symbol};
+use market_protocol::v1::{Market, Period, Quote};
 use stock_a_spider::kline::KlineAggregator;
 use stock_a_spider::scheduler::{LoopAction, TradingSession};
 
@@ -12,14 +11,14 @@ fn dt(date: &str, time: &str) -> NaiveDateTime {
 
 fn quote(ts: i64, price: f64) -> Quote {
     Quote {
-        ts,
-        price,
-        open: price,
-        high: price,
-        low: price,
-        pre_close: price,
-        volume: price * 100.0,
-        amount: price * 1_000.0,
+        ts: Some(ts),
+        price: Some(price),
+        open: Some(price),
+        high: Some(price),
+        low: Some(price),
+        pre_close: Some(price),
+        volume: Some(price * 100.0),
+        amount: Some(price * 1_000.0),
         in_vol: None,
         out_vol: None,
     }
@@ -33,7 +32,7 @@ fn lunch_waits_and_afternoon_resumes_without_finalize() {
     let hours = stock_a_spider::config::TradingHours::default();
     let holidays = [];
     let session = TradingSession::default();
-    let symbol = Symbol::new(Market::A, "560010");
+    let symbol = stock_a_spider::symbol::symbol(Market::A, "560010");
     let mut aggregator = KlineAggregator::new(vec![Period::D1]);
 
     aggregator.feed(&symbol, &quote(NINE_THIRTY, 10.0));
@@ -53,7 +52,7 @@ fn lunch_waits_and_afternoon_resumes_without_finalize() {
     );
     let active = aggregator.active_klines_for_symbol(&symbol);
     assert_eq!(active.len(), 1);
-    assert_eq!(active[0].close, 11.0);
+    assert_eq!(active[0].close, Some(11.0));
 
     assert_eq!(
         session.next_action(dt("2026-08-28", "15:00:00"), &hours, &holidays),
@@ -65,7 +64,7 @@ fn lunch_waits_and_afternoon_resumes_without_finalize() {
     );
     let finalized = aggregator.finalize_day(DAY_START);
     assert_eq!(finalized.len(), 1);
-    assert_eq!(finalized[0].close, 11.0);
+    assert_eq!(finalized[0].close, Some(11.0));
 }
 
 #[test]

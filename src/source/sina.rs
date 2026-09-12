@@ -10,8 +10,8 @@ use super::{
     QuoteData, QuoteSource, SourceError, cn_datetime_to_epoch_ms, decode_gbk, parse_f64,
     quoted_payload,
 };
-use market_protocol::Symbol;
-use market_protocol::types::{Level, Quote, QuoteSnapshot};
+use crate::symbol::code_of;
+use market_protocol::v1::{Level, Quote, QuoteSnapshot, Symbol};
 use reqwest::Client;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -121,7 +121,7 @@ impl QuoteSource for SinaSource {
 /// 按 `{base_url}/list=sh560010,sz000001,...` 构造批量请求 URL。
 fn build_url(base_url: &str, symbols: &[Symbol]) -> String {
     let base = base_url.trim_end_matches('/');
-    let codes: Vec<String> = symbols.iter().map(|s| sina_code(&s.code)).collect();
+    let codes: Vec<String> = symbols.iter().map(|s| sina_code(code_of(s))).collect();
     format!("{base}/list={}", codes.join(","))
 }
 
@@ -185,14 +185,14 @@ fn parse_sina_line(line: &str) -> Result<(String, Quote, QuoteSnapshot), SourceE
 
     let ts = parse_sina_datetime(fields[30], fields[31])?;
     let quote = Quote {
-        ts,
-        price: parse_f64(fields[3], "price")?,
-        open: parse_f64(fields[1], "open")?,
-        high: parse_f64(fields[4], "high")?,
-        low: parse_f64(fields[5], "low")?,
-        pre_close: parse_f64(fields[2], "pre_close")?,
-        volume: parse_f64(fields[8], "volume")?,
-        amount: parse_f64(fields[9], "amount")?,
+        ts: Some(ts),
+        price: Some(parse_f64(fields[3], "price")?),
+        open: Some(parse_f64(fields[1], "open")?),
+        high: Some(parse_f64(fields[4], "high")?),
+        low: Some(parse_f64(fields[5], "low")?),
+        pre_close: Some(parse_f64(fields[2], "pre_close")?),
+        volume: Some(parse_f64(fields[8], "volume")?),
+        amount: Some(parse_f64(fields[9], "amount")?),
         in_vol: None,
         out_vol: None,
     };
@@ -206,7 +206,7 @@ fn parse_sina_line(line: &str) -> Result<(String, Quote, QuoteSnapshot), SourceE
         ([7, 20, 22, 24, 26], [19, 21, 23, 25, 27])
     };
     let snapshot = QuoteSnapshot {
-        ts,
+        ts: Some(ts),
         bids: parse_book_levels(&fields, [6, 11, 13, 15, 17], [10, 12, 14, 16, 18], "买")?,
         asks: parse_book_levels(&fields, ask_prices, ask_volumes, "卖")?,
     };
@@ -237,8 +237,11 @@ fn parse_book_levels(
         }
 
         levels.push(Level {
-            price: parse_f64(price_field, &format!("{side}{}价格", level + 1))?,
-            volume: parse_f64(volume_field, &format!("{side}{}数量", level + 1))?,
+            price: Some(parse_f64(price_field, &format!("{side}{}价格", level + 1))?),
+            volume: Some(parse_f64(
+                volume_field,
+                &format!("{side}{}数量", level + 1),
+            )?),
         });
     }
     Ok(levels)
@@ -323,8 +326,8 @@ fn correlate_quote_data(
     symbols
         .iter()
         .map(|symbol| {
-            by_code.get(&symbol.code).cloned().ok_or_else(|| {
-                SourceError::Unavailable(format!("新浪响应缺少标的: {}", symbol.code))
+            by_code.get(code_of(symbol)).cloned().ok_or_else(|| {
+                SourceError::Unavailable(format!("新浪响应缺少标的: {}", code_of(symbol)))
             })
         })
         .collect()
@@ -333,14 +336,14 @@ fn correlate_quote_data(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use market_protocol::{Market, Symbol};
+    use market_protocol::v1::Market;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const FIXTURE_TS: i64 = 1_787_902_498_000; // 2026-08-28 15:34:58 +08:00
 
     fn a_symbol(code: &str) -> Symbol {
-        Symbol::new(Market::A, code)
+        crate::symbol::symbol(Market::A, code)
     }
 
     /// 构造一条最少 32 个字段的新浪响应行。
@@ -380,14 +383,14 @@ mod tests {
 
         let (code, quote) = &parsed[0];
         assert_eq!(code, "560010");
-        assert_eq!(quote.ts, FIXTURE_TS);
-        assert_eq!(quote.price, 3.208);
-        assert_eq!(quote.open, 3.211);
-        assert_eq!(quote.high, 3.245);
-        assert_eq!(quote.low, 3.204);
-        assert_eq!(quote.pre_close, 3.220);
-        assert_eq!(quote.volume, 132_885_972.0); // 新浪直接给股，不乘 100
-        assert_eq!(quote.amount, 428_272_326.0); // 新浪直接给元，不乘 10000
+        assert_eq!(quote.ts, Some(FIXTURE_TS));
+        assert_eq!(quote.price, Some(3.208));
+        assert_eq!(quote.open, Some(3.211));
+        assert_eq!(quote.high, Some(3.245));
+        assert_eq!(quote.low, Some(3.204));
+        assert_eq!(quote.pre_close, Some(3.220));
+        assert_eq!(quote.volume, Some(132_885_972.0)); // 新浪直接给股，不乘 100
+        assert_eq!(quote.amount, Some(428_272_326.0)); // 新浪直接给元，不乘 10000
         assert_eq!(quote.in_vol, None);
         assert_eq!(quote.out_vol, None);
     }
@@ -408,8 +411,8 @@ mod tests {
         );
         let (code, quote) = parse_sina(&body).unwrap().remove(0);
         assert_eq!(code, "560010");
-        assert_eq!(quote.volume, 132_886_000.0);
-        assert_eq!(quote.amount, 428_272_326.0);
+        assert_eq!(quote.volume, Some(132_886_000.0));
+        assert_eq!(quote.amount, Some(428_272_326.0));
         assert_eq!(quote.in_vol, None);
     }
 
@@ -499,7 +502,7 @@ mod tests {
         let source = SinaSource::new(mock.uri());
         let quotes = source.fetch_quotes(&[a_symbol("560010")]).await.unwrap();
         assert_eq!(quotes.len(), 1);
-        assert_eq!(quotes[0].price, 3.208);
+        assert_eq!(quotes[0].price, Some(3.208));
         mock.verify().await;
     }
 
@@ -593,7 +596,7 @@ mod tests {
         let parsed = parse_sina_with_snapshot(&format!("{second}\n{first}")).unwrap();
         let symbols = [a_symbol("560010"), a_symbol("000001")];
         let data = correlate_quote_data(&symbols, parsed).unwrap();
-        assert_eq!(data[0].quote.price, 3.208);
-        assert_eq!(data[1].quote.price, 10.50);
+        assert_eq!(data[0].quote.price, Some(3.208));
+        assert_eq!(data[1].quote.price, Some(10.50));
     }
 }

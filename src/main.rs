@@ -39,7 +39,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let db = Db::connect(&config.psql.dsn).await?;
     db.migrate().await?;
-    db.upsert_symbols(&config.watchlist).await?;
+    let symbols = config.to_symbols()?;
+    db.upsert_symbols(&symbols).await?;
     tracing::info!("psql 连接与迁移完成");
 
     let chain = Arc::new(FallbackChain::new(vec![
@@ -62,7 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
-    let mut pipeline = Pipeline::new(chain, db.clone(), config.clone(), push);
+    let mut pipeline = Pipeline::new(chain, db.clone(), config.clone(), push)?;
     pipeline.seed().await?;
     tracing::info!("spider 管道启动完成");
 

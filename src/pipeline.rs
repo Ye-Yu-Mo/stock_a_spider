@@ -3,13 +3,12 @@
 //! 顺序保证：先落库成功再推送；推送失败只记日志/计数，不阻塞下一 cycle。
 //! 同一 `ts` 内消息全序：Quote → Tick → Kline → QuoteSnapshot。
 
+use crate::config::ConfigError;
 use crate::db::Db;
 use crate::kline::{KlineAggregator, cn_day_start};
 use crate::push::PushClient;
 use crate::source::{FallbackChain, QuoteData, SourceError};
-use market_protocol::Symbol;
-use market_protocol::message::MarketMessage;
-use market_protocol::types::Tick;
+use market_protocol::v1::{Period, Symbol, Tick};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -109,7 +108,8 @@ impl VolumeTracker {
 pub struct Pipeline {
     chain: Arc<FallbackChain>,
     db: Db,
-    config: crate::config::Config,
+    symbols: Vec<Symbol>,
+    periods: Vec<Period>,
     aggregator: KlineAggregator,
     push: PushClient,
     serials: SerialCounter,
@@ -117,23 +117,26 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// 新建管道；需在首个 cycle 前调用 [`Pipeline::seed`] 恢复重启状态。
+    /// 新建管道；解析 watchlist/periods 为协议类型，需在首个 cycle 前调用 [`Pipeline::seed`]。
     pub fn new(
         chain: Arc<FallbackChain>,
         db: Db,
         config: crate::config::Config,
         push: PushClient,
-    ) -> Self {
-        let aggregator = KlineAggregator::new(config.periods.clone());
-        Self {
+    ) -> Result<Self, ConfigError> {
+        let symbols = config.to_symbols()?;
+        let periods = config.to_periods()?;
+        let aggregator = KlineAggregator::new(periods.clone());
+        Ok(Self {
             chain,
             db,
-            config,
+            symbols,
+            periods,
             aggregator,
             push,
             serials: SerialCounter::default(),
             volumes: VolumeTracker::default(),
-        }
+        })
     }
 
     /// 启动恢复：upsert watchlist、恢复 serial 与累计量基线、seed 当前 kline bar。
@@ -144,7 +147,7 @@ impl Pipeline {
 
     /// 可注入时钟的 seed。
     pub async fn seed_at(&mut self, now: i64) -> Result<(), sqlx::Error> {
-        let symbols = self.config.watchlist.clone();
+        let symbols = self.symbols.clone();
         self.db.upsert_symbols(&symbols).await?;
 
         for symbol in &symbols {
@@ -153,13 +156,14 @@ impl Pipeline {
             self.serials.restore(symbol, day, max);
 
             if let Some(quote) = self.db.latest_quote(symbol).await? {
-                self.volumes.restore(symbol, day, quote.volume);
+                let volume = quote.volume.expect("quote volume present");
+                self.volumes.restore(symbol, day, volume);
             }
         }
 
         let klines = self
             .db
-            .load_current_klines(&symbols, &self.config.periods, now)
+            .load_current_klines(&symbols, &self.periods, now)
             .await?;
         for (symbol, period, kline) in klines {
             self.aggregator.seed(symbol, period, kline);
@@ -180,7 +184,7 @@ impl Pipeline {
 
     /// 执行一轮完整 cycle。
     pub async fn run_cycle(&mut self) -> Result<CycleStats, PipelineError> {
-        let symbols = self.config.watchlist.clone();
+        let symbols = self.symbols.clone();
         if symbols.is_empty() {
             return Ok(CycleStats::default());
         }
@@ -191,18 +195,19 @@ impl Pipeline {
         let mut stats = CycleStats::default();
         for (symbol, data) in paired {
             let quote = data.quote;
-            let day = cn_day_start(quote.ts);
-            let tick_volume = self.volumes.peek_delta(&symbol, day, quote.volume);
+            let day = cn_day_start(quote.ts.expect("quote ts present"));
+            let cumulative = quote.volume.expect("quote volume present");
+            let tick_volume = self.volumes.peek_delta(&symbol, day, cumulative);
             let serial = self.serials.peek_next(&symbol, day);
             let mut candidate_aggregator = self.aggregator.clone();
             let tick = Tick {
                 ts: quote.ts,
                 price: quote.price,
-                volume: tick_volume,
+                volume: Some(tick_volume),
                 buy_price: None,
                 sell_price: None,
                 inout_flag: None,
-                serial,
+                serial: Some(serial),
             };
 
             let klines = candidate_aggregator.feed(&symbol, &quote);
@@ -215,29 +220,18 @@ impl Pipeline {
             // 所有数据库写入成功后才提交内存状态；失败时候选状态随本轮丢弃。
             self.aggregator = candidate_aggregator;
             self.serials.commit(&symbol, day, serial);
-            self.volumes.commit(&symbol, day, quote.volume);
+            self.volumes.commit(&symbol, day, cumulative);
 
             // 推送失败不进入数据路径。
-            let quote_ok = self.push.send(MarketMessage::Quote {
-                symbol: symbol.clone(),
-                data: quote.clone(),
-            });
-            let tick_ok = self.push.send(MarketMessage::Tick {
-                symbol: symbol.clone(),
-                data: tick,
-            });
-            let kline_ok = klines.iter().all(|kline| {
-                self.push.send(MarketMessage::Kline {
-                    symbol: symbol.clone(),
-                    data: kline.clone(),
-                })
-            });
-            let snapshot_ok = data.snapshot.as_ref().is_none_or(|snapshot| {
-                self.push.send(MarketMessage::QuoteSnapshot {
-                    symbol: symbol.clone(),
-                    data: snapshot.clone(),
-                })
-            });
+            let quote_ok = self.push.send_quote(&symbol, &quote);
+            let tick_ok = self.push.send_tick(&symbol, &tick);
+            let kline_ok = klines
+                .iter()
+                .all(|kline| self.push.send_kline(&symbol, kline));
+            let snapshot_ok = data
+                .snapshot
+                .as_ref()
+                .is_none_or(|snapshot| self.push.send_snapshot(&symbol, snapshot));
 
             stats.quotes += 1;
             stats.ticks += 1;
@@ -272,12 +266,16 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use market_protocol::{Market, Symbol};
+    use market_protocol::v1::{Market, Quote};
+
+    fn mk_symbol(code: &str) -> Symbol {
+        crate::symbol::symbol(Market::A, code)
+    }
 
     #[test]
     fn serial_counter_is_daily_monotonic_and_restart_resumes() {
         let mut counter = SerialCounter::default();
-        let s = Symbol::new(Market::A, "560010");
+        let s = mk_symbol("560010");
         let day1 = 1_000_000;
         let day2 = day1 + 86_400_000;
 
@@ -293,7 +291,7 @@ mod tests {
 
     #[test]
     fn candidate_state_does_not_advance_until_commit() {
-        let s = Symbol::new(Market::A, "560010");
+        let s = mk_symbol("560010");
         let day = 1_000_000;
         let mut serials = SerialCounter::default();
         let mut volumes = VolumeTracker::default();
@@ -314,7 +312,7 @@ mod tests {
     #[test]
     fn volume_tracker_delta_is_cumulative_difference() {
         let mut tracker = VolumeTracker::default();
-        let s = Symbol::new(Market::A, "560010");
+        let s = mk_symbol("560010");
         let day = 1_000_000;
 
         // 当日首个样本与 kline 首样本口径一致：增量 0。
@@ -326,19 +324,16 @@ mod tests {
 
     #[test]
     fn pairing_requires_complete_batch_and_preserves_input_order() {
-        let symbols = [
-            Symbol::new(Market::A, "560010"),
-            Symbol::new(Market::A, "000001"),
-        ];
-        let quote = |price| market_protocol::types::Quote {
-            ts: 1,
-            price,
-            open: price,
-            high: price,
-            low: price,
-            pre_close: price,
-            volume: 0.0,
-            amount: 0.0,
+        let symbols = [mk_symbol("560010"), mk_symbol("000001")];
+        let quote = |price| Quote {
+            ts: Some(1),
+            price: Some(price),
+            open: Some(price),
+            high: Some(price),
+            low: Some(price),
+            pre_close: Some(price),
+            volume: Some(0.0),
+            amount: Some(0.0),
             in_vol: None,
             out_vol: None,
         };
@@ -354,9 +349,9 @@ mod tests {
         ];
         let paired = Pipeline::pair_quote_data_with_symbols(&symbols, data).unwrap();
         assert_eq!(paired[0].0, symbols[0]);
-        assert_eq!(paired[0].1.quote.price, 3.2);
+        assert_eq!(paired[0].1.quote.price, Some(3.2));
         assert_eq!(paired[1].0, symbols[1]);
-        assert_eq!(paired[1].1.quote.price, 10.5);
+        assert_eq!(paired[1].1.quote.price, Some(10.5));
 
         let err = Pipeline::pair_quote_data_with_symbols(&symbols, vec![]).unwrap_err();
         assert!(matches!(
