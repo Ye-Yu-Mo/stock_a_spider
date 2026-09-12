@@ -1,6 +1,6 @@
 # stock_a_spider
 
-当前版本：`v0.3.0`
+当前版本：`v0.4.0`
 
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
 
@@ -153,6 +153,18 @@ cargo test --locked
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test pipeline_integration -- --ignored
 > ```
+
+## v0.4.0 说明
+
+**破坏性变更**：WS 推送从 JSON text frame 改为 `market_protocol` 0.3 的 protobuf binary
+frame（`TransportFrame`）。消费方必须同步升级，无法与旧 JSON 消费者共存；本次切换必须
+与 webserver 锁步部署。
+
+- 依赖 `market_protocol` 0.1 → 0.3，新增 `prost`。
+- 新增 `src/symbol.rs`：收敛 `Symbol` 构造与市场/周期字符串映射（原散在 `db.rs`）。
+- 配置的 `watchlist`/`periods` 改用本地类型，启动时映射为协议类型，解除配置文件与
+  wire 格式的耦合。
+- 三源解析、落库、kline 聚合与管道适配 proto3 `optional` 的 `Option<T>` 字段。
 
 ## v0.3.0 说明
 

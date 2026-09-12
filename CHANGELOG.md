@@ -16,6 +16,42 @@
 
 ---
 
+## [0.4.0] - 2026-09-12
+
+### Changed
+
+- **破坏性变更**：WS 推送从 JSON text frame 改为 `market_protocol` 0.3 的 protobuf
+  binary frame（`TransportFrame`/`MarketEnvelope`），消费方必须同步升级，无法与旧
+  JSON 消费者共存，必须与 webserver 锁步部署。
+- 依赖 `market_protocol` 从 0.1 升级到 0.3，新增 `prost` 依赖；协议 schema 由
+  `proto/market_protocol/v1/market_protocol.proto` 唯一维护。
+- 三源解析、落库、kline 聚合与管道适配 proto3 `optional` 的 `Option<T>` 字段。
+- 配置的 `watchlist`/`periods` 改用本地类型（`SymbolConfig`/字符串），启动时映射为
+  协议类型，解除配置文件与 wire 格式的耦合（prost 生成类型不实现 `serde`）。
+
+### Added
+
+- 新增 `src/symbol.rs`：收敛 `Symbol` 构造与市场/周期字符串映射，替代原先散在
+  `db.rs` 的重复映射函数。
+
+### Fixed
+
+- 重新生成本仓库独立 `Cargo.lock`：此前仍锁 registry 的 `market_protocol 0.1.0`，
+  导致独立 CI 的 `cargo --locked` 依赖解析失败。
+- 修正 README 中迁移后残留的协议描述（`MarketMessage` →
+  `TransportFrame`/`MarketEnvelope`；`failed` 指标不再包含序列化失败）。
+
+### Tests
+
+- 默认测试套件 90 个测试通过，数据库相关 3 个测试需通过 `TEST_DATABASE_URL` 显式执行。
+- mock WebSocket 测试改为读取 binary frame 并 `TransportFrame::decode` 断言。
+
+### Security
+
+- 无。
+
+---
+
 ## [0.3.0] - 2026-09-03
 
 ### Added
