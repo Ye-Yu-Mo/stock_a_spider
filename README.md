@@ -20,7 +20,7 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 
 - **拉取**：`FallbackChain` 按顺序尝试三源；非空请求只有完整且按请求顺序的结果才算成功。`SourceError`、空/部分结果和无匹配结果会切换到下一源；空请求直接返回空数据。停牌记录只要存在对应标的仍算成功，空值按源规则归零。
 - **落库**：先落库成功再推送；幂等 upsert，重连/重推/重启都不产生重复行。
-- **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline` / `QuoteSnapshot`，盘口只推送不落库，使用有界非阻塞队列，断线指数退避重连。本项目明确采用 **best-effort**：`enqueued` 只代表进入内存队列，`sent` 只代表 writer 成功写入 socket，不代表下游 ACK；队列满或 writer 停止计入 `dropped`，已入队消息序列化/写 socket 失败计入 `failed`，连接建立和读取错误单独计数。可靠 outbox/ACK/断点重放尚未实现。
+- **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline` / `QuoteSnapshot`，盘口只推送不落库，使用有界非阻塞队列，断线指数退避重连。帧为 protobuf 二进制（`TransportFrame`），WS 使用 binary frame 而非 JSON text frame。本项目明确采用 **best-effort**：`enqueued` 只代表进入内存队列，`sent` 只代表 writer 成功写入 socket，不代表下游 ACK；队列满或 writer 停止计入 `dropped`，已入队消息写 socket 失败计入 `failed`，连接建立和读取错误单独计数。可靠 outbox/ACK/断点重放尚未实现。
 - **调度**：交易时段（09:30–11:30、13:00–15:00，东八区）内按轮询周期拉取，非交易
   时段待机。
 
@@ -31,7 +31,7 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 | 三源 failover | 主源腾讯 → 备1 新浪 → 备2 东财单只兜底；非空请求只接受完整、按请求顺序的结果；每 cycle 记录实际使用源 + 健康计数 |
 | 实时落库 | `ticks`（轮询样本序列）/ `quotes`（最新快照）/ `klines`（实时聚合），幂等键；单标的一轮写入使用数据库事务 |
 | kline 聚合 | 按 `Period`（1m/5m/…/1d）从快照累计量差分聚合，重启从已落库 bar seed 无缝续接 |
-| 协议推送 | `market_protocol` 的 `MarketMessage`（Quote/Tick/Kline/QuoteSnapshot），WS 断线自动重连，只发消息帧 |
+| 协议推送 | `market_protocol` 的 `TransportFrame`/`MarketEnvelope`（Quote/Tick/Kline/QuoteSnapshot），protobuf 二进制帧，WS 断线自动重连，只发消息帧 |
 | WS 可观测性 | 有界 best-effort 队列，暴露入队、发送、丢弃、失败、连接状态和队列深度；可选 `/metrics` |
 | 交易时段调度 | 东八区交易时段轮询，节假日排除（`holidays` 配置），非交易时段待机 + 每日收盘 finalize/retention；失败任务可重试 |
 
@@ -96,7 +96,7 @@ cargo run
 | `spider_push_enqueued_total` | counter | 成功进入有界内存队列的消息数 |
 | `spider_push_sent_total` | counter | writer 成功写入 socket 的消息数，不代表 ACK |
 | `spider_push_dropped_total` | counter | 队列满或 writer 停止而未入队的消息数 |
-| `spider_push_failed_total` | counter | 已入队消息序列化或 socket 写失败数 |
+| `spider_push_failed_total` | counter | 已入队消息 socket 写失败数 |
 | `spider_push_connect_failures_total` | counter | WebSocket 建连失败数 |
 | `spider_push_read_failures_total` | counter | WebSocket 读取错误或对端关闭数 |
 | `spider_push_reconnects_total` | counter | 成功连接次数，包含首次连接 |
