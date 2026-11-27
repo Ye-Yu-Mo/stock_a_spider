@@ -1,6 +1,6 @@
 # stock_a_spider
 
-当前版本：`v0.4.0`
+当前版本：`v0.4.1`
 
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
 
@@ -153,6 +153,12 @@ cargo test --locked
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test pipeline_integration -- --ignored
 > ```
+
+## v0.4.1 说明
+
+部署修复：`deploy/start.sh` 会自己确保 Postgres 容器在跑并等待就绪（最长 120 秒），
+未就绪则拒绝启动 spider。起因是 11 月连续 4 个交易日因为容器没起来而静默丢数据。
+另补 `src/symbol.rs`。
 
 ## v0.4.0 说明
 
