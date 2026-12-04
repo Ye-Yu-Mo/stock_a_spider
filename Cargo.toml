@@ -1,6 +1,6 @@
 [package]
 name = "stock_a_spider"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.85"
 description = "A 股实时行情 spider：腾讯主源 + 新浪/东财 failover，落库 psql + market_protocol 推送"

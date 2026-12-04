@@ -2,7 +2,8 @@
 
 use futures_util::StreamExt;
 use market_protocol::v1::{
-    Level, Quote, QuoteSnapshot, Symbol, TransportFrame, market_envelope, transport_frame,
+    Kline, Level, Period, Quote, QuoteSnapshot, Symbol, TransportFrame, market_envelope,
+    transport_frame,
 };
 use prost::Message as _;
 use std::future::Future;
@@ -178,7 +179,7 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
         .execute(db.pool())
         .await
         .expect("add failure constraint");
-    assert!(pipeline.run_cycle().await.is_err());
+    assert!(pipeline.run_cycle(t0).await.is_err());
 
     let ticks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ticks")
         .fetch_one(db.pool())
@@ -199,9 +200,9 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
         .await
         .expect("remove failure constraint");
 
-    let first = pipeline.run_cycle().await.expect("first cycle");
+    let first = pipeline.run_cycle(t0).await.expect("first cycle");
     assert_eq!(first.snapshots, 1);
-    let second = pipeline.run_cycle().await.expect("second cycle");
+    let second = pipeline.run_cycle(t0).await.expect("second cycle");
     assert_eq!(second.klines, 1);
     assert_eq!(second.snapshots, 1);
     assert_eq!(health.err_cycles("failed-primary"), 3);
@@ -241,5 +242,112 @@ async fn pipeline_forwards_snapshot_after_persistence_and_failover() {
             "quote_snapshot"
         ]
     );
+    test_db.cleanup().await;
+}
+
+/// 节假日场景：来源返回上一交易日的 quote 时，不得写入任何数据，也不得覆盖已收盘日线。
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn stale_quote_does_not_overwrite_closed_daily_kline() {
+    let test_db = TestDb::connect().await;
+    let db = &test_db.db;
+
+    // 2026-08-28 09:30 +08:00；前一日为 2026-08-27。
+    let now = 1_787_880_600_000_i64;
+    let today_start = now - 34_200_000; // 09:30 → 当日 00:00
+    let prev_day_start = today_start - 86_400_000;
+    let prev_quote_ts = prev_day_start + 36_000_000; // 前一日 10:00
+
+    let symbol = stock_a_spider::symbol::symbol(market_protocol::v1::Market::A, "560012");
+
+    db.upsert_kline(
+        &symbol,
+        &Kline {
+            ts: Some(prev_day_start),
+            period: Some(Period::D1 as i32),
+            open: Some(3.20),
+            high: Some(3.20),
+            low: Some(3.20),
+            close: Some(3.20),
+            volume: Some(999.0),
+            amount: Some(999.0),
+            turnover: None,
+            pre_close: None,
+        },
+    )
+    .await
+    .expect("seed closed daily kline");
+
+    let secondary = SequenceSource {
+        values: Arc::new(Mutex::new(vec![
+            // 第一轮：上一交易日的陈旧行情。
+            Ok(vec![quote_data(prev_quote_ts, 3.20, 999.0)]),
+            // 第二轮：当日行情。
+            Ok(vec![quote_data(now + 60_000, 3.30, 1_500.0)]),
+        ])),
+    };
+    let chain = Arc::new(FallbackChain::new(vec![Box::new(secondary)]));
+
+    let config = Config {
+        watchlist: vec![stock_a_spider::config::SymbolConfig {
+            market: "A".into(),
+            code: "560012".into(),
+        }],
+        periods: vec!["1d".into()],
+        ..Config::default()
+    };
+    let push = PushClient::new(
+        "ws://127.0.0.1:9/ws".into(),
+        stock_a_spider::config::ReconnectBackoff {
+            initial_secs: 1,
+            max_secs: 1,
+            factor: 1.0,
+        },
+    );
+    let mut pipeline = Pipeline::new(chain, db.clone(), config, push).expect("pipeline");
+    pipeline.seed_at(now).await.expect("seed pipeline");
+
+    let stale = pipeline.run_cycle(now).await.expect("stale cycle");
+    assert_eq!(stale.stale, 1);
+    assert_eq!(stale.quotes, 0);
+
+    let ticks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ticks")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let quotes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quotes")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!((ticks, quotes), (0, 0));
+
+    let closed_volume: f64 = sqlx::query_scalar("SELECT volume FROM klines WHERE ts = $1")
+        .bind(prev_day_start)
+        .fetch_one(db.pool())
+        .await
+        .expect("closed daily kline still present");
+    assert_eq!(closed_volume, 999.0, "已收盘日线不得被陈旧行情覆盖");
+
+    let fresh = pipeline.run_cycle(now).await.expect("fresh cycle");
+    assert_eq!(fresh.stale, 0);
+    assert_eq!(fresh.quotes, 1);
+
+    let ticks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ticks")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let quotes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quotes")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!((ticks, quotes), (1, 1));
+
+    let today_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM klines WHERE ts = $1")
+        .bind(today_start)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(today_rows, 1, "当日行情应正常生成当日日线");
+
     test_db.cleanup().await;
 }

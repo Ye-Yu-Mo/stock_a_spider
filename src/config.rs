@@ -122,6 +122,10 @@ pub struct Config {
     pub eastmoney_base_url: String,
     /// 轮询间隔，单位秒，默认 1。
     pub poll_interval_secs: u64,
+    /// 单个行情源的尝试预算（毫秒），默认 800。
+    pub source_timeout_ms: u64,
+    /// 单轮 cycle 的总预算（毫秒），默认 4000；必须 ≥ 3 × `source_timeout_ms`。
+    pub cycle_timeout_ms: u64,
     /// 聚合周期字符串，默认 1m/5m/1d，经 [`Config::to_periods`] 映射为协议枚举。
     pub periods: Vec<String>,
     pub psql: PsqlConfig,
@@ -140,6 +144,8 @@ impl Default for Config {
             sina_base_url: "https://hq.sinajs.cn".into(),
             eastmoney_base_url: "https://push2.eastmoney.com".into(),
             poll_interval_secs: 1,
+            source_timeout_ms: 800,
+            cycle_timeout_ms: 4000,
             periods: vec!["1m".into(), "5m".into(), "1d".into()],
             psql: PsqlConfig::default(),
             push: PushConfig::default(),
@@ -154,6 +160,7 @@ impl Default for Config {
 impl Config {
     /// 从 `config.toml` 加载；文件不存在时用缺省值。
     /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_WS_URL`、`SPIDER_POLL_INTERVAL_SECS`、
+    /// `SPIDER_SOURCE_TIMEOUT_MS`、`SPIDER_CYCLE_TIMEOUT_MS`、
     /// `SPIDER_PUSH_QUEUE_CAPACITY`、`SPIDER_PUSH_METRICS_BIND` 优先于配置文件。
     pub fn load() -> Result<Self, ConfigError> {
         let path = env::var("SPIDER_CONFIG").unwrap_or_else(|_| "config.toml".into());
@@ -168,7 +175,23 @@ impl Config {
             Err(err) => return Err(err.into()),
         };
         config.apply_env()?;
+        config.validate()?;
         Ok(config)
+    }
+
+    /// 启动校验：源预算必须为正，且 cycle 预算至少覆盖三源各尝试一次。
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.source_timeout_ms == 0 {
+            return Err(ConfigError::Invalid("source_timeout_ms 必须大于 0".into()));
+        }
+        if self.cycle_timeout_ms < self.source_timeout_ms.saturating_mul(3) {
+            return Err(ConfigError::Invalid(format!(
+                "cycle_timeout_ms 必须 ≥ 3 × source_timeout_ms（当前 {} < 3 × {}），\
+                 保证三个源都能尝试一次",
+                self.cycle_timeout_ms, self.source_timeout_ms
+            )));
+        }
+        Ok(())
     }
 
     /// 把本地 watchlist 映射为协议 `Symbol`；非法 market 报错。
@@ -202,6 +225,16 @@ impl Config {
                 .parse()
                 .map_err(|e| ConfigError::Env(format!("SPIDER_POLL_INTERVAL_SECS 非法: {e}")))?;
         }
+        if let Ok(v) = env::var("SPIDER_SOURCE_TIMEOUT_MS") {
+            self.source_timeout_ms = v
+                .parse()
+                .map_err(|e| ConfigError::Env(format!("SPIDER_SOURCE_TIMEOUT_MS 非法: {e}")))?;
+        }
+        if let Ok(v) = env::var("SPIDER_CYCLE_TIMEOUT_MS") {
+            self.cycle_timeout_ms = v
+                .parse()
+                .map_err(|e| ConfigError::Env(format!("SPIDER_CYCLE_TIMEOUT_MS 非法: {e}")))?;
+        }
         if let Ok(v) = env::var("SPIDER_PUSH_QUEUE_CAPACITY") {
             self.push.queue_capacity = v
                 .parse()
@@ -226,6 +259,8 @@ mod tests {
     fn defaults_are_sane() {
         let cfg = Config::default();
         assert_eq!(cfg.poll_interval_secs, 1);
+        assert_eq!(cfg.source_timeout_ms, 800);
+        assert_eq!(cfg.cycle_timeout_ms, 4000);
         assert_eq!(
             cfg.periods,
             vec!["1m".to_string(), "5m".to_string(), "1d".to_string()]
@@ -298,5 +333,47 @@ afternoon_close = "15:00:00"
             vec![NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_config(name: &str, body: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("spider_cfg_{name}_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn parses_source_and_cycle_timeouts() {
+        let path = write_config(
+            "timeouts_ok",
+            "source_timeout_ms = 500\ncycle_timeout_ms = 2000\n",
+        );
+        let cfg = Config::load_from_path(path.to_str().unwrap()).unwrap();
+        assert_eq!(cfg.source_timeout_ms, 500);
+        assert_eq!(cfg.cycle_timeout_ms, 2000);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_zero_source_timeout() {
+        let path = write_config(
+            "timeouts_zero",
+            "source_timeout_ms = 0\ncycle_timeout_ms = 4000\n",
+        );
+        let err = Config::load_from_path(path.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_cycle_shorter_than_three_sources() {
+        let path = write_config(
+            "timeouts_short",
+            "source_timeout_ms = 800\ncycle_timeout_ms = 2000\n",
+        );
+        let err = Config::load_from_path(path.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -11,6 +11,7 @@ use market_protocol::v1::{Quote, Symbol};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// 单个源的健康计数。
 #[derive(Debug, Default)]
@@ -73,6 +74,8 @@ impl SourceHealth {
 pub struct FallbackChain {
     sources: Vec<Box<dyn QuoteSource>>,
     health: Arc<SourceHealth>,
+    /// 单个源的尝试预算；`None` 时与旧行为一致（等 HTTP 层自己超时）。
+    source_timeout: Option<Duration>,
 }
 
 impl FallbackChain {
@@ -83,7 +86,17 @@ impl FallbackChain {
 
     /// 创建链并注入共享健康计数（便于测试/观测复用）。
     pub fn with_health(sources: Vec<Box<dyn QuoteSource>>, health: Arc<SourceHealth>) -> Self {
-        Self { sources, health }
+        Self {
+            sources,
+            health,
+            source_timeout: None,
+        }
+    }
+
+    /// 设置单个源的尝试预算；超时按 `SourceError::Transport` 处理并切下一源。
+    pub fn with_source_timeout(mut self, timeout: Duration) -> Self {
+        self.source_timeout = Some(timeout);
+        self
     }
 
     /// 返回健康观测句柄。
@@ -100,7 +113,19 @@ impl FallbackChain {
         let mut last_err = None;
         for source in &self.sources {
             let name = source.name();
-            match source.fetch_quotes(symbols).await {
+            let result = match self.source_timeout {
+                Some(budget) => {
+                    match tokio::time::timeout(budget, source.fetch_quotes(symbols)).await {
+                        Ok(result) => result,
+                        Err(_) => Err(SourceError::Transport(format!(
+                            "{name} 超时（{} ms）",
+                            budget.as_millis()
+                        ))),
+                    }
+                }
+                None => source.fetch_quotes(symbols).await,
+            };
+            match result {
                 Ok(quotes) if quotes.len() == symbols.len() => {
                     self.health.record_ok(name);
                     tracing::info!(
@@ -156,7 +181,19 @@ impl FallbackChain {
         let mut last_err = None;
         for source in &self.sources {
             let name = source.name();
-            match source.fetch_quote_data(symbols).await {
+            let result = match self.source_timeout {
+                Some(budget) => {
+                    match tokio::time::timeout(budget, source.fetch_quote_data(symbols)).await {
+                        Ok(result) => result,
+                        Err(_) => Err(SourceError::Transport(format!(
+                            "{name} 超时（{} ms）",
+                            budget.as_millis()
+                        ))),
+                    }
+                }
+                None => source.fetch_quote_data(symbols).await,
+            };
+            match result {
                 Ok(data) if data.len() == symbols.len() => {
                     self.health.record_ok(name);
                     tracing::info!(
@@ -452,5 +489,112 @@ mod tests {
         let err = chain.fetch_quotes(&[a_symbol()]).await.expect_err("empty");
         assert!(matches!(err, SourceError::Unavailable(_)));
         assert!(chain.fetch_quotes(&[]).await.unwrap().is_empty());
+    }
+
+    #[derive(Clone)]
+    struct DelayedSource {
+        name: &'static str,
+        delay: Duration,
+        result: Result<Vec<Quote>, SourceError>,
+    }
+
+    impl QuoteSource for DelayedSource {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn fetch_quotes(
+            &self,
+            _symbols: &[Symbol],
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Quote>, SourceError>> + Send>> {
+            let delay = self.delay;
+            let result = self.result.clone();
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                result
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_primary_times_out_and_falls_back() {
+        let mut fast_quote = quote();
+        fast_quote.price = Some(4.0);
+
+        let chain = FallbackChain::new(vec![
+            Box::new(DelayedSource {
+                name: "tencent",
+                delay: Duration::from_secs(1),
+                result: Ok(vec![quote()]),
+            }),
+            Box::new(DelayedSource {
+                name: "sina",
+                delay: Duration::ZERO,
+                result: Ok(vec![fast_quote]),
+            }),
+        ])
+        .with_source_timeout(Duration::from_millis(50));
+
+        let started = std::time::Instant::now();
+        let quotes = chain.fetch_quotes(&[a_symbol()]).await.unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(quotes, vec![fast_quote]);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "超时应立即取消慢源，而不是等它返回：{elapsed:?}"
+        );
+        let health = chain.health();
+        assert_eq!(health.err_cycles("tencent"), 1);
+        assert_eq!(health.ok_cycles("sina"), 1);
+        assert!(
+            health
+                .last_error("tencent")
+                .is_some_and(|e| e.contains("超时"))
+        );
+    }
+
+    #[tokio::test]
+    async fn all_sources_timeout_returns_error() {
+        let chain = FallbackChain::new(vec![
+            Box::new(DelayedSource {
+                name: "tencent",
+                delay: Duration::from_secs(1),
+                result: Ok(vec![quote()]),
+            }),
+            Box::new(DelayedSource {
+                name: "sina",
+                delay: Duration::from_secs(1),
+                result: Ok(vec![quote()]),
+            }),
+        ])
+        .with_source_timeout(Duration::from_millis(30));
+
+        let err = chain
+            .fetch_quotes(&[a_symbol()])
+            .await
+            .expect_err("both timeout");
+        assert!(matches!(err, SourceError::Transport(_)));
+        assert!(err.to_string().contains("超时"), "错误信息应含超时: {err}");
+
+        let health = chain.health();
+        assert_eq!(health.err_cycles("tencent"), 1);
+        assert_eq!(health.err_cycles("sina"), 1);
+    }
+
+    #[tokio::test]
+    async fn source_timeout_does_not_apply_to_empty_request() {
+        let chain = FallbackChain::new(vec![Box::new(DelayedSource {
+            name: "tencent",
+            delay: Duration::from_secs(1),
+            result: Ok(vec![quote()]),
+        })])
+        .with_source_timeout(Duration::from_millis(1));
+
+        let started = std::time::Instant::now();
+        let quotes = chain.fetch_quotes(&[]).await.unwrap();
+        assert!(quotes.is_empty());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(chain.health().err_cycles("tencent"), 0);
     }
 }

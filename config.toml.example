@@ -1,6 +1,7 @@
 # stock_a_spider M3 配置样例。
 # 复制为 config.toml 后按需修改；环境变量可覆盖
 # SPIDER_PSQL_DSN / SPIDER_WS_URL / SPIDER_POLL_INTERVAL_SECS /
+# SPIDER_SOURCE_TIMEOUT_MS / SPIDER_CYCLE_TIMEOUT_MS /
 # SPIDER_PUSH_QUEUE_CAPACITY / SPIDER_PUSH_METRICS_BIND。
 
 watchlist = [
@@ -13,6 +14,10 @@ sina_base_url = "https://hq.sinajs.cn"
 eastmoney_base_url = "https://push2.eastmoney.com"
 
 poll_interval_secs = 1
+# 单个行情源的尝试预算（毫秒）；超时后切下一源。
+source_timeout_ms = 800
+# 单轮 cycle 总预算（毫秒）；必须 ≥ 3 × source_timeout_ms，否则拒绝启动。
+cycle_timeout_ms = 4000
 periods = ["1m", "5m", "1d"]
 
 # A 股节假日（东八区日期），M4 可替换为真实交易日历。

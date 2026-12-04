@@ -16,6 +16,29 @@
 
 ---
 
+## [0.4.2] - 2026-12-05
+
+### Added
+
+- 新增 `source_timeout_ms`（默认 800）与 `cycle_timeout_ms`（默认 4000）配置项，
+  可用 `SPIDER_SOURCE_TIMEOUT_MS` / `SPIDER_CYCLE_TIMEOUT_MS` 覆盖；启动时校验
+  `source_timeout_ms > 0` 且 `cycle_timeout_ms ≥ 3 × source_timeout_ms`，否则拒绝启动。
+- `holidays` 为空时启动打一条 warn，提示节假日只依赖陈旧行情保护。
+
+### Fixed
+
+- **B14 源级超时**：每个行情源有独立预算，超时按 `SourceError::Transport` 处理并切换下一源。
+  此前整个 cycle 被硬编码 2s 超时包住，主源挂起时 future 被直接丢弃，链层拿不到错误、
+  不会切备源。
+- **节假日陈旧行情防护**：来源返回非当日（东八区自然日）的 quote 时，整条数据
+  （tick/quote/kline/snapshot）都不写入，并计入 `CycleStats::stale`；不再用 0 量 bar
+  覆盖已收盘日线。连续 600 个 cycle 全 stale 时限频告警一次，恢复时记一条 info。
+
+### Known limitation
+
+- 东财批量仍是 200 只串行单请求（F8），800ms 预算下实际只能快速失败，不能作为
+  可用的第三源；并发化另立项。
+
 ## [0.4.1] - 2026-12-04
 
 ### Fixed

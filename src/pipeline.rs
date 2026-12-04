@@ -28,6 +28,8 @@ pub struct CycleStats {
     pub ticks: usize,
     pub klines: usize,
     pub snapshots: usize,
+    /// 本轮因 quote 日期不是当日（东八区自然日）而跳过的标的数。
+    pub stale: usize,
     /// 兼容字段：本轮每个有行情标的的相关消息都成功进入 WS 内存队列；不代表 socket 写入或对端 ACK。
     pub pushed: usize,
     /// 兼容字段：本轮每个有行情标的至少有一条相关消息未能进入 WS 内存队列。
@@ -182,8 +184,8 @@ impl Pipeline {
         Ok(finalized.len())
     }
 
-    /// 执行一轮完整 cycle。
-    pub async fn run_cycle(&mut self) -> Result<CycleStats, PipelineError> {
+    /// 执行一轮完整 cycle。`now_ms` 用于判断来源行情是否为当日（东八区自然日）。
+    pub async fn run_cycle(&mut self, now_ms: i64) -> Result<CycleStats, PipelineError> {
         let symbols = self.symbols.clone();
         if symbols.is_empty() {
             return Ok(CycleStats::default());
@@ -195,7 +197,13 @@ impl Pipeline {
         let mut stats = CycleStats::default();
         for (symbol, data) in paired {
             let quote = data.quote;
-            let day = cn_day_start(quote.ts.expect("quote ts present"));
+            let quote_ts = quote.ts.expect("quote ts present");
+            if !quote_day_matches(now_ms, quote_ts) {
+                // 陈旧行情（节假日/源延迟）：整条数据都不写，避免覆盖已收盘日线。
+                stats.stale += 1;
+                continue;
+            }
+            let day = cn_day_start(quote_ts);
             let cumulative = quote.volume.expect("quote volume present");
             let tick_volume = self.volumes.peek_delta(&symbol, day, cumulative);
             let serial = self.serials.peek_next(&symbol, day);
@@ -261,6 +269,11 @@ impl Pipeline {
         }
         Ok(symbols.iter().cloned().zip(data).collect())
     }
+}
+
+/// 判断 quote 时间与当前时间是否属于同一东八区自然日。
+pub(crate) fn quote_day_matches(now_ms: i64, quote_ts: i64) -> bool {
+    cn_day_start(now_ms) == cn_day_start(quote_ts)
 }
 
 #[cfg(test)]
@@ -358,5 +371,22 @@ mod tests {
             err,
             PipelineError::Source(SourceError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn quote_day_matches_uses_cn_natural_day() {
+        // 2026-08-28 09:30 +08:00
+        let t0 = 1_787_880_600_000_i64;
+        let day_start = cn_day_start(t0);
+
+        // 同一东八区自然日的不同时刻都算当日。
+        assert!(quote_day_matches(t0, t0));
+        assert!(quote_day_matches(t0, t0 + 3_600_000));
+        // 跨日算陈旧。
+        assert!(!quote_day_matches(t0 + 86_400_000, t0));
+
+        // 边界：东八区 00:00:00 属于当天，前 1ms 属于前一天。
+        assert!(quote_day_matches(day_start, day_start));
+        assert!(!quote_day_matches(day_start, day_start - 1));
     }
 }

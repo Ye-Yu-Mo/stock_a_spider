@@ -1,6 +1,6 @@
 # stock_a_spider
 
-当前版本：`v0.4.1`
+当前版本：`v0.4.2`
 
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
 
@@ -19,7 +19,8 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 ```
 
 - **拉取**：`FallbackChain` 按顺序尝试三源；非空请求只有完整且按请求顺序的结果才算成功。`SourceError`、空/部分结果和无匹配结果会切换到下一源；空请求直接返回空数据。停牌记录只要存在对应标的仍算成功，空值按源规则归零。
-- **落库**：先落库成功再推送；幂等 upsert，重连/重推/重启都不产生重复行。
+- **落库**：先落库成功再推送；幂等 upsert，重连/重推/重启都不产生重复行。来源返回
+  **非当日**（东八区自然日）的 quote 时整条跳过——不写 ticks/quotes/klines、不覆盖已收盘日线。
 - **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline` / `QuoteSnapshot`，盘口只推送不落库，使用有界非阻塞队列，断线指数退避重连。帧为 protobuf 二进制（`TransportFrame`），WS 使用 binary frame 而非 JSON text frame。本项目明确采用 **best-effort**：`enqueued` 只代表进入内存队列，`sent` 只代表 writer 成功写入 socket，不代表下游 ACK；队列满或 writer 停止计入 `dropped`，已入队消息写 socket 失败计入 `failed`，连接建立和读取错误单独计数。可靠 outbox/ACK/断点重放尚未实现。
 - **调度**：交易时段（09:30–11:30、13:00–15:00，东八区）内按轮询周期拉取，非交易
   时段待机。
@@ -59,6 +60,8 @@ cp config.toml.example config.toml
 | `SPIDER_PSQL_DSN` | `psql.dsn` |
 | `SPIDER_WS_URL` | `push.ws_url` |
 | `SPIDER_POLL_INTERVAL_SECS` | `poll_interval_secs` |
+| `SPIDER_SOURCE_TIMEOUT_MS` | `source_timeout_ms` |
+| `SPIDER_CYCLE_TIMEOUT_MS` | `cycle_timeout_ms` |
 | `SPIDER_PUSH_QUEUE_CAPACITY` | `push.queue_capacity` |
 | `SPIDER_PUSH_METRICS_BIND` | `push.metrics_bind` |
 
@@ -162,6 +165,8 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
 |---|---|---|
 | `watchlist` | 空 | 监控标的列表 `[{ market = "A", code = "560010" }]` |
 | `poll_interval_secs` | 1 | 交易时段轮询间隔 |
+| `source_timeout_ms` | 800 | 单个行情源的尝试预算（毫秒），超时切下一源 |
+| `cycle_timeout_ms` | 4000 | 单轮 cycle 总预算（毫秒），必须 ≥ 3 × `source_timeout_ms` |
 | `periods` | `["1m","5m","1d"]` | kline 聚合周期 |
 | `holidays` | 空 | A 股节假日（东八区日期），M4 可替换为真实交易日历 |
 | `keep_ticks_days` / `keep_klines_days` | 30 / 365 | 保留策略窗口 |
@@ -169,6 +174,18 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
 | `[push].ws_url` | `ws://127.0.0.1:8080/ws` | webserver WS 地址 |
 | `[push].queue_capacity` | `1024` | 有界内存队列容量；实际容量至少为 1 |
 | `[push].metrics_bind` | 空（不监听） | 可选 metrics 地址，建议 `127.0.0.1:9090` |
+
+### 超时与降级
+
+- **源级预算**：每个源最多 `source_timeout_ms`（默认 800ms）；超时按 `Transport` 错误
+  记录到源健康计数并继续下一源，不会被整轮取消。
+- **cycle 预算**：`cycle_timeout_ms`（默认 4000ms）覆盖"三源依次尝试 + 200 只落库"；
+  必须 ≥ 3 × 源预算，启动时校验，不满足直接拒绝启动。
+- **降级顺序**：腾讯 → 新浪 → 东财。腾讯/新浪批量实测 0.16–0.24s，800ms 有 3–4 倍余量。
+- **东财限制**：批量是 200 只串行单请求（F8），800ms 内跑不完，实际只能快速失败，
+  不能当作可用的第三源；并发化另立项。
+- **陈旧行情**：quote 与当前不在同一东八区自然日时整条跳过并计入 `stale`；连续
+  600 个 cycle 全 stale（约 10 分钟）打一条 warn，恢复时打一条 info。
 
 ### WS metrics
 
@@ -236,6 +253,14 @@ cargo test --locked
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test pipeline_integration -- --ignored
 > ```
+
+## v0.4.2 说明
+
+- **源级超时（B14）**：每个源 800ms 预算，超时按 `Transport` 错误切下一源；cycle 预算
+  4000ms 且启动校验 ≥ 3 × 源预算。
+- **节假日陈旧行情防护**：非当日（东八区）quote 整条跳过，不写 ticks/quotes/klines，
+  不再用 0 量 bar 覆盖已收盘日线。
+- 东财批量仍是串行单请求，只保证超时后快速失败（F8 后续）。
 
 ## v0.4.1 说明
 
