@@ -71,6 +71,89 @@ cargo run
 启动后自动建表（`sqlx` 迁移）、upsert watchlist、恢复重启状态，然后进入交易时段
 主循环。
 
+## 部署（从 main）
+
+> 生产在 leaf 的 `/home/jas/apps/stock_a_spider`（bundle 拷贝，不是 git clone）。
+> 部署与重启由 ops 在**非交易时段**执行（A 股盘中 01:30–07:00 UTC 之外）。
+
+### 前置
+
+- v0.4.1 已合入 `main` 并由用户 push，GitHub CI（fmt / clippy / test / package / doc）全绿；
+- 准备上一版二进制作为回滚物料（见"回滚"）。
+
+### 构建
+
+```bash
+cargo build --release --locked            # 或使用 CI 的 musl 产物
+sha256sum target/release/stock_a_spider   # 记录版本判据
+```
+
+### 拷贝到 leaf
+
+目标目录 `/home/jas/apps/stock_a_spider/`，需要覆盖三个文件：
+
+| 文件 | 说明 |
+|---|---|
+| `stock_a_spider` | 新二进制 |
+| `deploy/start.sh` | 启动脚本（保持 755） |
+| `deploy/docker-compose.yml` | **覆盖部署目录根目录的 `docker-compose.yml`** |
+
+`start.sh` 的 `docker compose up -d` 兜底读的是部署目录**根**下的 `docker-compose.yml`，
+必须换成仓内 `deploy/docker-compose.yml` 的新版（含 `restart: unless-stopped`），
+否则可能建出没有重启策略的容器。覆盖后用 `sha256sum` 与仓内文件对照。
+
+### 停机
+
+```bash
+kill <spider_pid>            # SIGTERM；不要用 kill -9
+docker stop stock_a_spider_pg
+```
+
+> `restart: unless-stopped` 对**手工 `docker stop`** 是粘性的：容器不会自己回来，
+> 必须执行 `start.sh` 才恢复。
+
+### 启动
+
+```bash
+./start.sh
+```
+
+`start.sh` 依次：确保 PG 容器在运行（必要时 `docker start` / `docker compose up -d`）→
+等 `pg_isready` 就绪（最长约 120 秒）→ ready 后 `setsid nohup` 后台启动 spider，
+输出重定向到 `spider.log`。
+
+### 失败语义
+
+| 场景 | 行为 |
+|---|---|
+| PG 容器起不来 / 120 秒内未 ready | `start.sh` 退出 1，**不启动 spider**，原因打印到 stdout/stderr |
+| spider 连不上库 | 进程自行退出，**没有自动重拉**（当前只有 `@reboot` 拉起，无周期看护） |
+| spider 已在运行 | `start.sh` 仍会再起一个进程；部署前先停旧进程 |
+
+### 验收命令
+
+```bash
+docker inspect -f '{{.State.Status}} {{.State.Health.Status}} {{.HostConfig.RestartPolicy.Name}}' stock_a_spider_pg
+pgrep -af stock_a_spider
+tail -20 /home/jas/apps/stock_a_spider/spider.log
+docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
+  -Atc "select count(*), to_timestamp(max(ts)/1000.0) from ticks;"
+```
+
+期望：容器 `running healthy unless-stopped`、spider 进程存在、日志无 `PoolTimedOut`。
+**非交易时段 `ticks` 行数不会增长**，tick 增长要在下一个交易时段（01:30–07:00 UTC）
+开盘后核验。
+
+### 版本探测
+
+**该二进制没有 `--version`**：它不解析命令行参数，带未知参数执行会**正常启动**。
+不要用参数探测版本，统一用 `sha256sum` + `pgrep` 进程 + `ticks` 数据三项判据。
+
+### 回滚
+
+部署前保留上一版二进制为 `stock_a_spider.backup-<日期>`（`start.sh` 若被覆盖也一并备份）；
+回滚即换回旧二进制并执行 `./start.sh`。
+
 ## 配置
 
 `config.toml` 关键字段（完整样例见 `config.toml.example`）：
@@ -156,9 +239,15 @@ cargo test --locked
 
 ## v0.4.1 说明
 
-部署修复：`deploy/start.sh` 会自己确保 Postgres 容器在跑并等待就绪（最长 120 秒），
-未就绪则拒绝启动 spider。起因是 11 月连续 4 个交易日因为容器没起来而静默丢数据。
-另补 `src/symbol.rs`。
+部署修复：`deploy/start.sh` 会自己确保 PostgreSQL 容器在运行并等待就绪（最长 120 秒），
+未就绪则**不启动 spider** 并以非零退出。起因是 2026-09-21 leaf 重启后容器没有自启，
+spider 以 `PoolTimedOut` 静默退出，连续 4 个交易日无 tick。
+
+- `deploy/docker-compose.yml` 的 postgres 服务固定 `restart: unless-stopped`；
+- `deploy/start.sh` 以可执行模式（100755）入库，不再需要部署时手工 `chmod`；
+- `Cargo.lock` 同步到 0.4.1，standalone `cargo package --locked` 通过。
+
+`src/symbol.rs` 是 **v0.4.0** 引入的，不在本版变更范围内。
 
 ## v0.4.0 说明
 

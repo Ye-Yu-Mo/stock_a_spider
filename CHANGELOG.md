@@ -16,6 +16,22 @@
 
 ---
 
+## [0.4.1] - 2026-12-04
+
+### Fixed
+
+- **部署自启修复**：`deploy/start.sh` 现在自己确保 PostgreSQL 容器在运行并等待就绪
+  （最长 120 秒），依赖确实起不来时拒绝启动 spider 并以非零退出，不再出现
+  "容器没起 → spider `PoolTimedOut` 静默退出"。
+- `deploy/docker-compose.yml` 的 postgres 服务固定 `restart: unless-stopped`，
+  宿主机重启后容器自行恢复。
+- `deploy/start.sh` 以可执行模式（100755）入库；此前需在服务器上手工 `chmod`。
+- 更新 `Cargo.lock` 至 0.4.1，修复 standalone `cargo package --locked` 失败。
+- README 增加"从 main 部署"步骤与失败语义，修正 `src/symbol.rs` 的版本归属
+  （该文件由 v0.4.0 引入，不是 0.4.1）。
+
+> 背景：2026-09-21 leaf 重启后容器未自启，spider 静默退出，连续 4 个交易日无 tick。
+
 ## [0.4.0] - 2026-09-12
 
 ### Changed
