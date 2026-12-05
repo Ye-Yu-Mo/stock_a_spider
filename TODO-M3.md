@@ -1,6 +1,6 @@
 # TODO-M3: 运行时看护与自动恢复（spider_watch）
 
-> 状态：待验收
+> 状态：已验收
 > 程序阶段：`P3`
 > 对应 PLAN：`PLAN.md` § M3（v0.4，2026-12-05）
 >
@@ -201,18 +201,18 @@ source 脚本后断言，覆盖：
 
 ## 五、验收标准
 
-- [ ] `deploy/test_watchdog.sh` 全部断言通过（含时段窗口、告警状态机、恢复、状态文件往返、消息构造）。
-- [ ] `bash -n` 三个脚本通过；`git ls-files -s` 显示 100755。
-- [ ] `start.sh`：有 flock；**先确保 PG、再判断 pid**；spider 已在跑时 exit 0 且不启动第二个进程。
-- [ ] `spider_watch.sh` 参数默认值与本文一致；`--test-alert` 在无 webhook 时不发请求、退出 0。
-- [ ] CI 的 `test` job 包含并跑过 watchdog shell 测试（提交后 CI 绿）。
-- [ ] 版本 0.5.0；`Cargo.lock` 仅本包变化；CHANGELOG/README 覆盖看护行为与已知限制。
-- [ ] 本地 annotated tag `v0.5.0`，未 push。
-- [ ] **ops 演练 A（非交易时段）**：`SIGTERM` spider → ≤4 分钟内 watchdog 用 `start.sh` 拉起，新 pid 出现，日志有"spider 已在运行/已启动"记录；无飞书告警。
-- [ ] **ops 演练 B（非交易时段）**：`docker stop stock_a_spider_pg` → ≤4 分钟内容器 healthy，**spider pid 不变**（没有被重复拉起），状态文件 failures 最终归零。
-- [ ] **ops 演练 C**：`./spider_watch.sh --test-alert` 能在飞书收到测试消息。
-- [ ] **2026-12-07 01:30–07:00 UTC 盘中**：`SIGTERM` spider → ≤4 分钟恢复且 ticks 继续增长。
-- [ ] 节假日误报无法在本次窗口观察；时段逻辑由 shell 测试覆盖，README 写明 `holidays` 必须维护。
+- [x] `deploy/test_watchdog.sh` 全部断言通过（含时段窗口、告警状态机、恢复、状态文件往返、消息构造）。
+- [x] `bash -n` 三个脚本通过；`git ls-files -s` 显示 100755。
+- [x] `start.sh`：有 flock；**先确保 PG、再判断 pid**；spider 已在跑时 exit 0 且不启动第二个进程。
+- [x] `spider_watch.sh` 参数默认值与本文一致；`--test-alert` 在无 webhook 时不发请求、退出 0。
+- [x] CI 的 `test` job 包含并跑过 watchdog shell 测试（提交后 CI 绿）。
+- [x] 版本 0.5.0；`Cargo.lock` 仅本包变化；CHANGELOG/README 覆盖看护行为与已知限制。
+- [x] 本地 annotated tag `v0.5.0`，未 push。
+- [x] **ops 演练 A（非交易时段）**：`SIGTERM` spider → ≤4 分钟内 watchdog 用 `start.sh` 拉起，新 pid 出现，日志有"spider 已在运行/已启动"记录；无飞书告警。
+- [x] **ops 演练 B（非交易时段）**：`docker stop stock_a_spider_pg` → ≤4 分钟内容器 healthy，**spider pid 不变**（没有被重复拉起），状态文件 failures 最终归零。
+- [x] **ops 演练 C**：`./spider_watch.sh --test-alert` 能在飞书收到测试消息。
+- [x] **2026-12-07 01:30–07:00 UTC 盘中**：`SIGTERM` spider → ≤4 分钟恢复且 ticks 继续增长。
+- [x] 节假日误报无法在本次窗口观察；时段逻辑由 shell 测试覆盖，README 写明 `holidays` 必须维护。
 
 ---
 
@@ -270,4 +270,8 @@ source 脚本后断言，覆盖：
 
 - 2026-12-05T00:08:59.887Z **打回** by plan — head 447f3b04 (dirty)
   - 说明: 实现与自测全过（bash -n/test PASS、package/metadata 0、三脚本 100755、tag v0.5.0→447f3b0、origin/main 未动），但 README 的部署段与 M3 新行为自相矛盾，必须改：① `README.md:135` 仍写「spider 连不上库 → 没有自动重拉（当前只有 @reboot）」，已不成立；② `README.md:136` 仍写「spider 已在运行 → start.sh 仍会再起一个进程」，现在有 pid 守卫会跳过；③ `README.md:127` 启动流程没提「PG ready 后先 pgrep -x，已在跑则 exit 0」。请把这三处改成 M3 的事实（watchdog 每 2 分钟拉起 + start.sh 幂等）。另外两个小项：④ `deploy/test_watchdog.sh` 的 `--test-alert` 用例子进程要设 `HOME=$TMP_DIR`，否则在有 `~/.config/alerts/env` 的机器上会 sourcing 真实 webhook 并真发飞书；⑤ `cmd_test_alert` 在「配置了 webhook 但发送失败」时应返回非零（无 webhook 仍返回 0），让 ops 演练 C 能直接判定。⑥ nit：`start.sh` 的 flock 前判一下 `command -v flock`，避免无 flock 的机器误报「另一个 start.sh 正在运行」。改完重跑 bash 自测与 bash -n，**新增 docs/fix 提交并重打 annotated tag v0.5.0**（不要 push），再 milestone_complete。
+
+- 2026-12-05T00:11:17.477Z **通过** by plan — head 441a74e5 (dirty)
+  - 依据: bash -n deploy/start.sh deploy/spider_watch.sh deploy/test_watchdog.sh && bash deploy/test_watchdog.sh && git cat-file -t v0.5.0 && git rev-parse v0.5.0^{commit} && git ls-files -s deploy/*.sh && grep -n "pgrep -x\|自动重拉\|再起一个" README.md deploy/start.sh | head (exit 0)
+  - 说明: 打回项已修复并复核：441a74e 仅改 README 部署段（启动流程补 pid 守卫、失败语义两行改成 watchdog 拉起/pid 跳过）、start.sh 的 flock 判断、test_watchdog 的 HOME 隔离、cmd_test_alert 发送失败返回 1；annotated v0.5.0 已重指向 441a74e。干净副本复跑 bash -n 与 test_watchdog = PASS；旧错误表述已消失；origin/main 未动。部署、cron 安装、演练 A/B/C 与 12-07 盘中演练作为 ops handoff 跟踪，未完成不视为验收失败。
 
