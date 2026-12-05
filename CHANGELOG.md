@@ -16,6 +16,28 @@
 
 ---
 
+## [0.5.0] - 2026-12-05
+
+### Added
+
+- `deploy/spider_watch.sh`：纯 shell 运行时看护，由 cron `*/2` 触发。检查
+  spider 进程、PostgreSQL 容器可达性、交易时段 ticks 新鲜度（开盘宽限 300s、
+  午休/收盘/周末/节假日不检查）；不健康时执行 `start.sh`，**永不 kill**。
+  连续 3 次失败发飞书，之后每 30 分钟重复，恢复发一条；支持 `--test-alert`。
+- `deploy/test_watchdog.sh`：看护脚本的纯函数自测（时段/宽限边界、告警状态机、
+  恢复、配置解析、状态文件往返、消息构造），CI 的 `test` job 会跑它。
+
+### Fixed
+
+- `deploy/start.sh` 增加 `flock` 与 pid 守卫：不再并发/重复拉起 spider（F2），
+  并保持"先确保 PG、再判断进程"的顺序，PG 恢复时不会起第二个进程。
+
+### Known limitation
+
+- `holidays = []` 时无法区分节假日与真故障，节假日盘中会持续报"无新鲜数据"并告警；
+  维护 `holidays` 即可消除。
+- 东财仍是快速失败（F8），不实现并发化。
+
 ## [0.4.2] - 2026-12-05
 
 ### Added

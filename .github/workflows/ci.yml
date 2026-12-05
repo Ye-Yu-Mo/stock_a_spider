@@ -38,6 +38,9 @@ jobs:
       - name: Rust tests
         run: cargo test --locked --all-targets
 
+      - name: Watchdog shell tests
+        run: bash deploy/test_watchdog.sh
+
       - name: Verify package
         run: cargo package --locked
 

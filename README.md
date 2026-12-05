@@ -1,6 +1,6 @@
 # stock_a_spider
 
-当前版本：`v0.4.2`
+当前版本：`v0.5.0`
 
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
 
@@ -93,13 +93,15 @@ sha256sum target/release/stock_a_spider   # 记录版本判据
 
 ### 拷贝到 leaf
 
-目标目录 `/home/jas/apps/stock_a_spider/`，需要覆盖三个文件：
+目标目录 `/home/jas/apps/stock_a_spider/`，需要覆盖这些文件：
 
 | 文件 | 说明 |
 |---|---|
 | `stock_a_spider` | 新二进制 |
 | `deploy/start.sh` | 启动脚本（保持 755） |
 | `deploy/docker-compose.yml` | **覆盖部署目录根目录的 `docker-compose.yml`** |
+| `deploy/spider_watch.sh` | 运行时看护（保持 755，由 cron 调用） |
+| `deploy/test_watchdog.sh` | 看护自测（保持 755，可选；CI 也会跑） |
 
 `start.sh` 的 `docker compose up -d` 兜底读的是部署目录**根**下的 `docker-compose.yml`，
 必须换成仓内 `deploy/docker-compose.yml` 的新版（含 `restart: unless-stopped`），
@@ -156,6 +158,56 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
 
 部署前保留上一版二进制为 `stock_a_spider.backup-<日期>`（`start.sh` 若被覆盖也一并备份）；
 回滚即换回旧二进制并执行 `./start.sh`。
+
+## 运行时看护（spider_watch）
+
+`deploy/spider_watch.sh` 由 cron 每 2 分钟调用一次，发现异常时执行 `./start.sh` 拉起服务。
+**它只拉起、绝不 kill 任何进程**；`start.sh` 自带 `flock` 与 pid 守卫，重复调用不会起第二个进程。
+
+### 判据
+
+| 判据 | 说明 |
+|---|---|
+| 进程 | `pgrep -x stock_a_spider` |
+| PostgreSQL | 容器 `stock_a_spider_pg` 为 running 且 `pg_isready` 成功 |
+| 数据新鲜度 | 仅在东八区交易时段且开盘 300s 宽限后检查：`now - max(ticks.ts) ≤ 180s`；午休、收盘、周末、`holidays` 中的日期不检查 |
+
+### 动作与告警
+
+- 任一判据不健康 → 执行 `timeout 150 ./start.sh`（幂等）。
+- 连续 3 次不健康（约 6 分钟）发一条飞书；之后每 1800s 重复；恢复后发一条恢复通知。
+- webhook 取 `LARK_WEBHOOK`（读取 `~/.config/alerts/env`）；未配置时只记日志、保留状态待下轮重试。
+- 状态写在部署目录 `./.spider_watch_state`（`failures / alerted / last_alert_epoch`，原子写），
+  `./.watchdog.lock` 防止 cron 重叠。
+
+### 参数（环境变量）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `WATCH_STALE_SECS` | 180 | 交易时段允许的无写入秒数 |
+| `WATCH_FAILURE_THRESHOLD` | 3 | 连续不健康次数才告警 |
+| `WATCH_ALERT_COOLDOWN_SECS` | 1800 | 重复告警间隔 |
+| `WATCH_GRACE_SECS` | 300 | 开盘后宽限 |
+| `WATCH_START_SCRIPT` | `./start.sh` | 拉起脚本 |
+| `WATCH_STATE_FILE` | `./.spider_watch_state` | 状态文件 |
+| `WATCH_PROCESS` | `stock_a_spider` | `pgrep -x` 目标 |
+| `WATCH_PG_CONTAINER` | `stock_a_spider_pg` | 容器名 |
+| `WATCH_DB` | `stock_a_spider` | 库名 |
+
+### 安装 cron 与演练
+
+```bash
+# leaf crontab（唯一事实源），cwd 由脚本自行 cd 到部署目录
+*/2 * * * * /home/jas/apps/stock_a_spider/spider_watch.sh >> /home/jas/apps/stock_a_spider/watchdog.log 2>&1
+```
+
+- `./spider_watch.sh --test-alert`：发一条飞书测试消息；`LARK_WEBHOOK` 为空时只打印错误并退出 0。
+- `bash deploy/test_watchdog.sh`：纯函数自测（CI 也会跑），输出 `PASS`。
+- 演练：`kill <spider_pid>` → ≤4 分钟应自动拉起；`docker stop stock_a_spider_pg` →
+  ≤4 分钟容器恢复且 spider pid 不变（不重复拉起）。
+
+> 已知限制：`holidays = []` 时无法区分节假日与真故障，节假日盘中会持续报"无新鲜数据"
+> 并按冷却告警。维护 `config.toml` 的 `holidays` 即可消除。
 
 ## 配置
 
@@ -253,6 +305,13 @@ cargo test --locked
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test pipeline_integration -- --ignored
 > ```
+
+## v0.5.0 说明
+
+- 新增 `deploy/spider_watch.sh`：进程 / PG / ticks 新鲜度看护，异常时执行 `start.sh`，
+  飞书限频告警与恢复通知，`--test-alert` 可验证通道。
+- `deploy/start.sh` 加 `flock` 与 pid 守卫，重复调用不会起第二个 spider。
+- 看护判据与参数见「运行时看护（spider_watch）」。
 
 ## v0.4.2 说明
 

@@ -8,6 +8,10 @@
 set -u
 cd /home/jas/apps/stock_a_spider
 
+# 0. 防并发：@reboot 与 spider_watch 可能同时触发，后到者直接退出
+exec 9>./.start.lock
+flock -n 9 || { echo "另一个 start.sh 正在运行，退出"; exit 0; }
+
 # 1. 确保 postgres 容器在运行（restart 策略失效、首次部署、手工 stop 都靠这步兜底）
 if ! docker inspect -f '{{.State.Running}}' stock_a_spider_pg 2>/dev/null | grep -q true; then
   echo "postgres 容器未运行，尝试启动"
@@ -30,6 +34,12 @@ if [ "$ready" -ne 1 ]; then
   exit 1
 fi
 echo "postgres ready"
+
+# 3.5 先确保 PG、再判断 spider：PG 恢复了但 spider 还活着时不重复拉起（watchdog 会反复调用本脚本）
+if pgrep -x stock_a_spider >/dev/null 2>&1; then
+  echo "spider 已在运行，跳过启动"
+  exit 0
+fi
 
 # 4. 启动 spider（后台、脱离会话、日志重定向）
 setsid nohup ./stock_a_spider > spider.log 2>&1 < /dev/null &
