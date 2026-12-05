@@ -1,7 +1,7 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.2，2026-12-04**，`plan@stock_a_spider` 起草；v0.2 按 main 的四个决定更新。
-> 版本：v0.2
+> 状态：**v0.4，2026-12-05**，`plan@stock_a_spider` 更新；v0.4 补 M3 的只读核实、设计与 F8 评估结论。
+> 版本：v0.4
 > 程序阶段：`P3`
 > 事实来源：2026-12-04 UTC 对 leaf `/home/jas/apps/stock_a_spider` 的只读核对、本地
 > `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查。
@@ -132,6 +132,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | F5 | leaf 根目录 compose 是旧版 | 线上 631 B，仓内 929 B；容器当前策略是手工或旧流程留下的 | **M1 文档 + ops 部署单**要求同步 |
 | F6 | README v0.4.1 段写"另补 `src/symbol.rs`"，但该文件是 **v0.4.0** 引入（`origin/main` 已存在） | `git ls-tree origin/main src/symbol.rs` 命中；CHANGELOG 0.4.0 条目写明新增 | **M1 修** |
 | F7 | 节假日配置为空（`holidays = []`），节假日重启会用 0 量 bar 覆盖已收盘日线 | 线上 config 实测 | **M2（B14 的一部分）** |
+| F8 | 东财批量是 200 只串行单请求，任何 ≤5s 预算都跑不完，生产里从未成功兜底 | `src/source/eastmoney.rs:44-63` 读码；200 只实测 tencent/sina 0.16–0.24s | **不在 M2**；不单独立项，是否并发化留到 M3 评估；README 写已知限制（main 2026-12-04 决定） |
 
 ---
 
@@ -140,8 +141,8 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | 里程碑 | 名称 | 解决什么 |
 |---|---|---|
 | M1 | v0.4.1 合入 main 与部署资产收口 | 自启修复进 main、版本/CHANGELOG/锁文件/执行位/部署文档一致 |
-| M2 | B14：轮超时、三源切换与节假日覆盖（后续） | 主源挂起时轮不到备源；节假日重启覆盖日线 |
-| M3 | 运行时看护与自动恢复（2026-12-04 立项，排在 M2 之后） | F4：spider 退出/PG 重启后无人拉起 |
+| M2 | B14：源级超时与节假日陈旧行情防护 | 主源挂起时轮不到备源；节假日重启覆盖日线 |
+| M3 | 运行时看护与自动恢复（spider_watch） | F4：spider 退出/PG 重启后无人拉起；F2 重复拉起 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -185,44 +186,133 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
-### M2 — B14：轮超时、三源切换与节假日覆盖（后续，不在本轮）
+### M2 — B14：源级超时、三源可用性与节假日陈旧行情防护
+
+#### 2026-12-05 只读核实（写代码的依据）
+
+| # | 事实 | 证据 |
+|---|---|---|
+| R1 | 整个 cycle（拉取 + 200 只落库）被硬编码的 **2 秒** `tokio::time::timeout` 包住；主源挂起时 future 被丢弃，链层拿不到 `SourceError`，不会切备源 | `src/main.rs:83`、`:86-107`；`src/source/fallback.rs`（顺序 await，无自身时限） |
+| R2 | 三个源的 HTTP client 超时都是 **5 秒**（`DEFAULT_TIMEOUT`） | `src/source/tencent.rs:29`、`sina.rs:22`、`eastmoney.rs:19` |
+| R3 | 东财批量是 **200 只串行单请求**；即使 5 秒预算也跑不完，生产里从未成功兜底 | `src/source/eastmoney.rs:44-63` 读码 |
+| R4 | 节假日（`holidays = []`）重启时 `load_current_klines` 只 seed `ts == bar_start_for(period, now)` 的 bar，因此当日没有可 seed 的 bar；源返回**上一交易日**的 quote（周六实测腾讯字段为 `20261204161450`），`feed` 以旧 ts 新建 D1 bar，`upsert_kline` 用 `ON CONFLICT DO UPDATE` 把已收盘日线**覆盖成 volume=0** | `src/db.rs:252-274`、`src/kline.rs:196-223`、`src/db.rs:364-395`、腾讯周六只读实测 |
+| R5 | leaf 实测 200 只延迟：腾讯 0.16–0.18s、新浪 0.21–0.24s（各 3 次） | `curl` + `/usr/bin/time`，2026-12-05 00:0x UTC |
+| R6 | CI 的 postgres job 会跑 `pipeline_integration --ignored`，可以放 DB 级回归测试 | `.github/workflows/ci.yml:80-86` |
 
 #### 目标
 
-1. **单轮 2 秒超时小于各源 5 秒 HTTP 超时**：主源挂起（不是报错）时整轮被取消，
-   `FallbackChain` 拿不到 `SourceError`，轮不到备源（`src/main.rs:71-94`、
-   `src/scheduler.rs:98-103`）。改为"轮超时 > 单源超时"，或让每源自己的超时代替轮超时。
-2. **节假日空列表**：`holidays = []` 时节假日重启会用 0 量 bar 覆盖已收盘日线
-   （`src/kline.rs:162-188`）。至少要"非交易时段不 finalize/不覆盖已有日线"。
-3. **没有告警通道**：主备全挂时只有日志。是否需要外发（lark_alert）在 M2 规划时与 main 定。
+1. 主源挂起时不再整轮取消：每个源有自己的预算，超时按 `SourceError::Transport` 处理并切下一源，
+   正常 1 个 cycle 内落到备源。
+2. cycle 预算可配置且 **≥ 3 × 源预算**（启动校验），给 200 只落库留余量。
+3. 任何来源返回**非当日**（东八区自然日）的 quote 时，不写 ticks/quotes/klines、不覆盖已收盘日线。
+4. 版本 0.4.2 + CHANGELOG + README/配置样例同步。
 
-详细 TODO 在 M1 完成后单独写 `TODO-M2.md`。
+#### 设计决定
+
+- **源预算 800ms**：实测 200 只 0.16–0.24s，3–4 倍余量；够腾讯/新浪，东财反正是串行做不到（F8）。
+- **cycle 预算 4000ms**：3 × 800 = 2400ms 拉取 + ~1.6s 落库余量。
+- 配置：`source_timeout_ms = 800`、`cycle_timeout_ms = 4000`；环境变量
+  `SPIDER_SOURCE_TIMEOUT_MS`、`SPIDER_CYCLE_TIMEOUT_MS`；启动校验
+  `0 < source_timeout_ms` 且 `cycle_timeout_ms >= 3 * source_timeout_ms`，否则拒绝启动。
+- 源级超时放在 `FallbackChain`（`with_source_timeout`），用 `tokio::time::timeout` 包住每个源的
+  `fetch_quotes` / `fetch_quote_data`；HTTP client 的 5 秒超时保留为底层兜底（DNS/连接层）。
+- 陈旧行情防护放在 `Pipeline::run_cycle(now_ms)`：比较 `cn_day_start(quote.ts)` 与
+  `cn_day_start(now)`，不同则 `continue` 并计入 `CycleStats::stale`；全部陈旧时 main 用
+  `debug` 记日志（避免节假日每秒一条 info 刷屏），并计数。
+- 启动时若 `holidays` 为空，打一条 warn：节假日只靠陈旧行情保护，建议维护交易日历。
+
+#### 不做
+
+- **东财并发化（F8）**：不在 M2，也**不单独立项**；M2 只保证它超时后不拖垮 cycle，
+  是否并发化留到 **M3 评估**（2026-12-04 main 决定）。README/CHANGELOG 写清这条已知限制。
+- 告警通道：归 M3（健康检查 + 飞书）。
+- 交易日历自动获取：归 M3/M4；M2 只加"陈旧行情"安全网。
+- 不改 poll interval、DB 连接池、kline 聚合语义、协议。
+
+#### 验收与时间安排
+
+- 部署在**周末非交易时段**完成（部署后到周一开盘之间只靠单测/集测，不人为改配置）。
+- **受控降级演练（tencent_base_url 指向不可达地址）排在 2026-12-07 01:30–07:00 UTC 盘中**，
+  用户已批准，但不属于部署当天；具体步骤见 `TODO-M2.md` 第七节。
+- 节假日覆盖只能由 DB 回归测试证明，不等真实节假日。
+
+#### 验收标准
+
+见 `TODO-M2.md`。核心：慢主源 + 快备源的链级测试在预算内返回备源；配置校验拒绝
+`cycle < 3 × source`；节假日陈旧 quote 的 DB 回归测试证明已收盘日线不被覆盖。
 
 ---
 
-### M3 — 运行时看护与自动恢复（2026-12-04 由 main 立项，排在 M2 之后）
+### M3 — 运行时看护与自动恢复（spider_watch）
+
+#### 2026-12-05 只读核实
+
+| # | 事实 | 证据 |
+|---|---|---|
+| S1 | leaf 上拉起的只有 `@reboot …/start.sh`；无周期任务、无 watchdog，spider 退出后不自愈 | `crontab -l`、`pgrep` |
+| S2 | `deploy/start.sh` 没有锁，也不检查 spider 是否已在跑；spider 活着时执行会起第二个进程（F2） | 读码 |
+| S3 | leaf 有 `/usr/bin/flock`、`/usr/bin/pgrep`、`/usr/bin/curl`；**没有 jq、没有宿主机 psql** | 只读实测 |
+| S4 | 通过 `docker exec stock_a_spider_pg psql -Atc 'select max(ts) from ticks'` 取新鲜度约 93ms；`ticks(ts)` 有索引 | 只读实测 |
+| S5 | 告警环境变量沿用 `LARK_WEBHOOK`（`~/.config/alerts/env`），现有 cron 用 `set -a; . env` 注入 | leaf 实测 |
+| S6 | 午休 11:30–13:00、开盘瞬间没有写入；简单"180 秒无写入"会在 13:00 误报 | 调度/聚合语义 |
+| S7 | `holidays = []` 时节假日不会被识别，watchdog 在盘中会持续报"无新鲜数据"（真实停机与节假日无法区分） | 线上 config |
+| S8 | release 打包只含 `stock_a_spider` 一个二进制 | `.github/workflows/release.yml` |
 
 #### 目标
 
-关掉 F4：spider 只靠 `@reboot` 拉起，PG 中途重启或 spider 退出后**不会自愈**。
+关掉 F4：进程死、PG 挂、交易时段内不写数据，都能在 **≤4 分钟**被发现并自动拉起；
+持续失败才告警，恢复后通知一次。
 
-#### 范围（main 已确认）
+#### 设计（2026-12-05 定案，遵守 main "不改 `src/**`、判据在外部脚本"的约束）
 
-1. `*/2` 分钟健康检查，三个判据：
-   - 进程存活（`pgrep` / pid 文件）；
-   - PG 可达（`pg_isready` 或只读 `select 1`）；
-   - **当日 ticks 新鲜度**（交易时段内 `max(updated_at)` 落后超过阈值即不健康）。
-2. 不健康时执行 `deploy/start.sh`；`start.sh` 必须加**锁**（`flock` 或 pid 文件），防并发拉起。
-3. 连续 N 次失败发飞书告警，恢复后发一条恢复通知（复用 `lark_alert` 或 webhook）。
-4. **不做**"自动 kill 旧进程"：先只观测 + 拉起；是否强杀留给后续判断。
+**形态**：纯 shell，`deploy/spider_watch.sh`，由 leaf cron `*/2` 触发；不为它新增 Rust 二进制，
+不改 spider 代码、不改 release 打包（S8 因此不涉及）。
+
+1. **判据**（每 2 分钟一次）：
+   - 进程：`pgrep -x stock_a_spider`；
+   - PG：容器 running + `docker exec … pg_isready`；
+   - 新鲜度：仅在东八区交易时段、且已过**开盘宽限 300 秒**时检查
+     `now_ms - max(ticks.ts) ≤ stale_secs(180)`；午休/收盘/节假日不检查（S6）。
+   - `holidays` 从 `config.toml` 读取（简单文本解析）；解析失败按空处理并记日志。
+2. **动作**：不健康 → 执行 `./start.sh`（幂等）。`start.sh` 增加：
+   - `flock` 防并发；
+   - **先确保 PG，再判断 spider 是否已在跑**，已在跑则跳过启动（修 F2，避免重复进程）；
+   - watchdog 永不 `kill` 旧进程。
+3. **告警**：连续 `failure_threshold=3` 次（≈6 分钟）发飞书；之后每 `alert_cooldown=1800` 秒
+   重复一次；恢复发一条。webhook 取环境变量 `LARK_WEBHOOK`；缺失时记 error 并保留状态
+   下次重试。`--test-alert` 可手动发一条测试消息。
+4. **状态**：`./.spider_watch_state`（`key=value`，原子写），字段
+   `failures / alerted / last_alert_epoch`。有 `./.watchdog.lock` 防重入。
+5. **可测性**：脚本把纯函数（时段/宽限判断、告警状态机、消息构造）与探针分离；
+   `deploy/test_watchdog.sh` 用注入值覆盖边界，CI 在 ubuntu runner 跑它。
+
+**参数**（环境变量，默认值）：`WATCH_STALE_SECS=180`、`WATCH_FAILURE_THRESHOLD=3`、
+`WATCH_ALERT_COOLDOWN_SECS=1800`、`WATCH_GRACE_SECS=300`、`WATCH_START_SCRIPT=./start.sh`、
+`WATCH_STATE_FILE=./.spider_watch_state`、`WATCH_PROCESS=stock_a_spider`、
+`WATCH_PG_CONTAINER=stock_a_spider_pg`、`WATCH_DB=stock_a_spider`。
+
+#### F8（东财并发化）评估结论
+
+**不在 M3 实现，维持"快速失败"即可。** 理由：
+- 200 只串行、单请求约 0.1–0.25s；并发 16 的理论时间 ≈ 200/16 × 0.2s ≈ 2.5s，仍大于 800ms 源预算；
+  要让它可用必须把源预算抬到 5–10s，会拖慢"三源全挂"时的最坏 cycle；
+- 东财只在腾讯、新浪同时失败时才被调用，收益低、请求量却很大（200 次/轮）；
+- 若未来腾讯/新浪同时不稳定的频率上升，再单独立项评估（并发 + 熔断），本轮不做。
 
 #### 不在 M3
 
-- 不改 `src/**`（判据全部在外部脚本/编排层）；
-- 不做 systemd 化（cron + 脚本足够，且与现有 `@reboot` 一致）；
-- 不接管 B2（freshness 已转 `market_data`/`infra`）。
+- 不改 spider 的 `src/**`、协议、落库 schema；
+- 不做 systemd 化（保持 cron + 脚本）；
+- 不接管 B2（新鲜度已转 `market_data`/`infra`）；
+- 不自动 kill 进程；不做多主机/远程看护。
 
-详细 TODO 在 M2 完成后写 `TODO-M3.md`。
+#### 验收（详见 TODO-M3）
+
+- 单元/边界测试与 shell 自测全绿；`bash -n` 通过；两个脚本 755 入库。
+- ops 演练（非交易时段）：SIGTERM spider → ≤4 分钟自动拉起；`docker stop` PG → 容器恢复且
+  spider **pid 不变**（不重复拉起）；`--test-alert` 飞书可达；健康时不告警。
+- 2026-12-07 开盘后：盘中 SIGTERM spider → ≤4 分钟恢复，ticks 继续增长。
+- 节假日误报仅能在下一个节假日观察；本次用测试覆盖时段逻辑，并在 README 写明。
 
 ---
 
@@ -256,3 +346,5 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 |---|---|---|
 | v0.1 | 2026-12-04 | 首版：M1（v0.4.1 合 main + 部署资产收口）、M2（B14）；补齐只读核实与 F1–F7 |
 | v0.2 | 2026-12-04 | 按 main 决定更新：M1 加本地 annotated tag 与 README "无 --version" 注记；F4 立项 M3；B2 转出；演练只 `docker stop` |
+| v0.3 | 2026-12-05 | M2 定案：源级 800ms 预算 + cycle 4000ms + 陈旧行情防护；补 R1–R6、F8；东财并发化转出 |
+| v0.4 | 2026-12-05 | M3 定案：shell `spider_watch.sh`（不改 src）、start.sh 加锁/pid 守卫、飞书限频告警；F8 评估结论维持快速失败 |
