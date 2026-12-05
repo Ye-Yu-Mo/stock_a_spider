@@ -292,8 +292,9 @@ cmd_test_alert() {
   fi
   if send_alert "$text"; then
     echo "测试告警已发送"
+    return 0
   fi
-  return 0
+  return 1
 }
 
 # ---------------------------------------------------------------- main

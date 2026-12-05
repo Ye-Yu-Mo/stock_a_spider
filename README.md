@@ -124,16 +124,17 @@ docker stop stock_a_spider_pg
 ```
 
 `start.sh` 依次：确保 PG 容器在运行（必要时 `docker start` / `docker compose up -d`）→
-等 `pg_isready` 就绪（最长约 120 秒）→ ready 后 `setsid nohup` 后台启动 spider，
-输出重定向到 `spider.log`。
+等 `pg_isready` 就绪（最长约 120 秒）→ ready 后先 `pgrep -x stock_a_spider`，已在运行则
+`exit 0`（幂等）→ 否则 `setsid nohup` 后台启动 spider，输出重定向到 `spider.log`。
+脚本自带 `flock` 与 pid 守卫，可被 `spider_watch.sh` 反复调用。
 
 ### 失败语义
 
 | 场景 | 行为 |
 |---|---|
 | PG 容器起不来 / 120 秒内未 ready | `start.sh` 退出 1，**不启动 spider**，原因打印到 stdout/stderr |
-| spider 连不上库 | 进程自行退出，**没有自动重拉**（当前只有 `@reboot` 拉起，无周期看护） |
-| spider 已在运行 | `start.sh` 仍会再起一个进程；部署前先停旧进程 |
+| spider 连不上库 | 进程自行退出；`spider_watch.sh` 每 2 分钟发现后执行 `start.sh` 拉起（看护只拉起、不 kill） |
+| spider 已在运行 | pid 守卫会跳过，不会重复拉起；部署前不必强制停旧进程 |
 
 ### 验收命令
 

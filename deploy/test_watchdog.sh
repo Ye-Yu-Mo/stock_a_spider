@@ -145,7 +145,7 @@ assert_contains "消息含 start 结果" "exit=0" "$TEXT"
 
 # ---------------------------------------------------------------- --test-alert 无 webhook
 
-OUT=$(LARK_WEBHOOK= bash "$SCRIPT_DIR/spider_watch.sh" --test-alert 2>&1)
+OUT=$(HOME="$TMP_DIR" LARK_WEBHOOK= bash "$SCRIPT_DIR/spider_watch.sh" --test-alert 2>&1)
 RC=$?
 assert_eq "--test-alert 无 webhook 退出 0" 0 "$RC"
 assert_contains "--test-alert 无 webhook 提示" "LARK_WEBHOOK" "$OUT"

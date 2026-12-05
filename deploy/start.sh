@@ -10,7 +10,9 @@ cd /home/jas/apps/stock_a_spider
 
 # 0. 防并发：@reboot 与 spider_watch 可能同时触发，后到者直接退出
 exec 9>./.start.lock
-flock -n 9 || { echo "另一个 start.sh 正在运行，退出"; exit 0; }
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || { echo "另一个 start.sh 正在运行，退出"; exit 0; }
+fi
 
 # 1. 确保 postgres 容器在运行（restart 策略失效、首次部署、手工 stop 都靠这步兜底）
 if ! docker inspect -f '{{.State.Running}}' stock_a_spider_pg 2>/dev/null | grep -q true; then
