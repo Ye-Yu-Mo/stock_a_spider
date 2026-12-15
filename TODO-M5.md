@@ -111,10 +111,14 @@ phase: P3
 
 ## 2. 测试计划
 
-- 测试命令：`cargo test --locked --all-targets`
+- **测试命令**：`cargo test --locked --all-targets`
+- **回归命令**：`cargo test --locked --all-targets`
 - 额外：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、
   `python3 -m unittest discover -s tests/python -p 'test_*.py' -v`
 - 回归：既有 80 tests + postgres integration tests（本 M 不改 DB/pipeline 行为，应保持绿）；`cargo package --locked`。
+- Q-001 记录（2026-12-15 plan 答 A）：red 测试两处自身缺陷经批准修正——`tests/frame_contract.rs` `raw_frame` CRC 覆盖
+  `header[0..39]+payload`（坏 protobuf 走 `bad_payload`）；`tests/shm_ring.rs:762` 加 `#[allow(clippy::type_complexity)]`；
+  断言/实现 CRC 严格性未变，hash drift 已由 handoff_note 接受。
 
 ## 3. 验收标准
 

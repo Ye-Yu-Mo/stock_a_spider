@@ -104,8 +104,10 @@ phase: P3
 
 ## 2. 测试计划
 
-- 测试命令：`cargo fmt --all -- --check`；`cargo clippy --locked --all-targets -- -D warnings`；
-  `cargo test --locked --all-targets`；`cargo package --locked --no-verify`
+- **测试命令**：`cargo test --locked --all-targets`
+- **回归命令**：`cargo test --locked --all-targets`
+- 额外：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、
+  `cargo package --locked --no-verify`
 - PG 集成：`TEST_DATABASE_URL=... cargo test --locked --test pipeline_integration -- --ignored --test-threads=1`
 - 回归：既有 scheduler/db/三源一致性/quote_snapshot 测试保持绿；`bash deploy/test_watchdog.sh`。
 

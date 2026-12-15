@@ -93,6 +93,8 @@ phase: P3
 
 ## 2. 测试计划
 
+- **测试命令**：`python3 -m unittest discover -s tests/python -p 'test_*.py' -v`
+- **回归命令**：`python3 -m unittest discover -s tests/python -p 'test_*.py' -v`
 - Python：`python3 -m unittest discover -s tests/python -p 'test_*.py' -v`（含 M5 shm client + M7 recorder）
 - Rust 回归：`cargo test --locked --all-targets`、`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`
 - 脚本：`python3 -m py_compile scripts/trade_cn_book_recorder.py`
