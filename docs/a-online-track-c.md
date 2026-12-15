@@ -204,3 +204,30 @@
 
 **仍待外部确认（不阻塞按契约先写 red 测试）**：quant-core 对 kind=8/扩展字段/`symbol_id`/SHM 的复核；
 ops 只读复核结果；market_data 恢复导出 cron 与 `quotes`/`1d` 口径结果。
+
+## 10. M6 实现状态、配置与回滚语义（2026-12-15）
+
+- **实现**：`src/publisher.rs`（符号表合并/统一帧编码/`ShmWriter` 发布/seq/finalized 追踪/
+  fallback `symbol_id=0` + `StreamKey::Topic`）、`src/pipeline.rs`（先发帧后写 PG、PG 失败
+  `db_failed` fail-open、状态在帧后提交、`finalize_day` 重试不重发 finalized、`run_retention`）、
+  `src/config.rs`（`[shm]` + 环境变量覆盖/校验 + `reload_from_path` 热更新）、`src/main.rs`
+  （构造 `Publisher`、日志实际 shm root、按 mtime 热更新、移除 WS push/metrics、retention 开关）。
+- **配置**：
+  - `[shm]`：`enabled`（默认 true）、`root`（缺省 `/dev/shm/trade-cn` 或 `$TMPDIR/trade-cn`）、
+    `slot_count`（默认 4096，2 的幂）、`slot_size`（默认 2048，最小 64）；环境变量
+    `SPIDER_SHM_ENABLED/ROOT/SLOT_COUNT/SLOT_SIZE`；非法拒绝启动。
+  - `legacy_retention_enabled`（默认 **false**）：默认不再由 spider 删 PG，7 天清理唯一归
+    `market_data` `pg_retention`；设为 true 时保留旧 behavior 供临时回滚/测试。
+  - `keep_ticks_days`/`keep_klines_days` 保留解析但已弃用（仅 legacy 开启时生效并 warn）。
+  - 热更新安全参数：`poll_interval_secs`、`cycle_timeout_ms`、`holidays`、`shm.enabled`、
+    `legacy_retention_enabled`；结构性参数（`watchlist`/`periods`/`psql`/`shm.root`/
+    `slot_*`/源 URL/`source_timeout_ms`）保留旧值并 warn「需重启」；解析/校验失败整体保留旧值。
+  - 旧 `[push]` 节 / `SPIDER_WS_URL` 等忽略但旧配置可加载。
+- **发布顺序与失败语义**：每 cycle 先发 SHM 帧（writer 错误/超长丢弃 fail-open 计数
+  `shm_errors`），帧后提交 serial/volume/aggregator，再写 PG 事务；PG 失败记 `db_failed`
+  并继续其它标的/下一 cycle，不丢弃已发布帧、不补造缺行。stale 标的与 source 错误不发帧不写 PG。
+- **回滚语义**：
+  - `shm.enabled = false` 为软件级回滚开关：跳过 SHM 发布且不创建 SHM 文件，保留 PG 单写；
+  - 完整回滚：停新进程 → 换回旧二进制 `stock_a_spider.backup-<日期>` + 旧 config → `./start.sh`；
+    PG schema 不变，旧二进制忽略未知 `[shm]` 配置节（serde 默认忽略未知字段，`tests/config_reload.rs` 锁定）；
+  - 旧二进制 v0.5.x 的 WS 推送/内部 retention 仅在旧线回滚期内可用，1 周无异常后清理。

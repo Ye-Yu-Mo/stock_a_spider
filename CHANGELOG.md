@@ -16,6 +16,46 @@
 
 ---
 
+## [0.7.0] - 2026-12-15
+
+### Added
+
+- `src/publisher.rs`（M6 SHM 发布器）：启动合并既有 `trade-cn-symbols.json` 与 watchlist
+  canonical（append-only、溢出拒绝启动），原子写回并把 `symbols_sha` 写入三个
+  `ShmWriter` header（`ShmWriter::create` epoch+1）；每 `(kind, StreamKey)` 独立 seq 从 1；
+  Quote(6)（五档/内外盘/市场 3=SSE 4=SZSE/flags）、Tick(7)（增量/serial/side=0）、
+  Bar(8)（period 1/2/6、`bar_start_ms`/`bar_close_ms`、`finalized` 只发一次）按
+  `docs/a-online-frame-contract.md` 构造；fallback `symbol_id=0` + `StreamKey::Topic`；
+  writer 错误/超长帧 fail-open；`shm.enabled=false` 跳过发布且不创建 SHM 文件。
+- `src/config.rs`：新增 `[shm]`（`enabled` 默认 true、`root` 平台缺省、`slot_count=4096`
+  2 的幂、`slot_size=2048` 最小 64）与 `SPIDER_SHM_ENABLED/ROOT/SLOT_COUNT/SLOT_SIZE`
+  环境变量覆盖/校验；`legacy_retention_enabled` 默认 false；`Config::reload_from_path`
+  热更新（安全参数下轮生效、结构性参数保留旧值、非法整体保留旧值）；旧 `[push]` 节/
+  `SPIDER_WS_URL` 等被忽略但旧配置可加载。
+- `src/pipeline.rs`：每 cycle 先发布 SHM 帧再写 PG；PG 失败记 `db_failed` 不阻塞其它
+  标的/下一 cycle、不补造缺行；serial/volume/aggregator 在帧发布后提交；`finalize_day`
+  先发 finalized 帧（重试不重发）再写 PG；`run_retention` 默认关闭（`Ok(None)`），
+  `legacy_retention_enabled=true` 时保留旧行为；`CycleStats` 新增
+  `frames_quote/frames_tick/frames_bar/shm_errors/db_failed/fallback_symbols`。
+- `src/main.rs`：启动构造 `Publisher` 并日志实际 shm root；按 mtime 热更新配置并应用
+  安全参数；移除 WS push/metrics；收盘 retention 走 `run_retention`（默认跳过并
+  `mark_retention_success`）。
+- 测试：`tests/config_reload.rs`、`tests/shm_publish_integration.rs`；
+  `tests/pipeline_integration.rs` 改为 SHM 帧断言；删除 `tests/push_integration.rs`、
+  `tests/metrics_integration.rs`。
+
+### Removed
+
+- `src/push.rs`（WS 推送）、`src/metrics.rs`（WS metrics）及 `tokio-tungstenite`、
+  `futures-util` 依赖；`[push]` 运行语义与旧环境变量。
+- spider 内部 retention 默认停用（7 天清理唯一归 `market_data` `pg_retention`）；
+  `keep_ticks_days`/`keep_klines_days` 弃用（仅 legacy 开关开启时生效）。
+
+### Changed
+
+- PG schema/单位与旧版一致；`shm.enabled=false` 为软件级回滚开关；旧二进制忽略
+  未知 `[shm]` 配置节。版本 0.6.0 → 0.7.0。
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

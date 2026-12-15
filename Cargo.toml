@@ -1,9 +1,9 @@
 [package]
 name = "stock_a_spider"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.85"
-description = "A 股实时行情 spider：腾讯主源 + 新浪/东财 failover，落库 psql + market_protocol 推送"
+description = "A 股实时行情 spider：腾讯主源 + 新浪/东财 failover，发布统一帧到本地 SHM + 同进程单写 psql"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/Ye-Yu-Mo/stock_a_spider"
@@ -17,14 +17,12 @@ sha2 = "0.10"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 encoding_rs = "0.8"
-futures-util = "0.3"
 prost = "0.14"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "migrate", "macros", "chrono"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net", "io-util", "sync"] }
-tokio-tungstenite = "0.28"
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

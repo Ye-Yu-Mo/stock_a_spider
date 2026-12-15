@@ -1,5 +1,6 @@
 ---
-status: 待实现
+sha: 69d4f1f03e9dae920f3bf553079168625e4fa9c2
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -113,12 +114,12 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] `main` 启动构造 publisher（日志实际 shm root），每 cycle 先发帧后写 PG；`push`/`metrics` 旧路径移除无残留。
-- [ ] Quote/Tick/Bar 帧字段/单位/5 档/serial/finalized/seq/fallback 符合契约；stale/source 错误不产帧；
+- [x] `main` 启动构造 publisher（日志实际 shm root），每 cycle 先发帧后写 PG；`push`/`metrics` 旧路径移除无残留。
+- [x] Quote/Tick/Bar 帧字段/单位/5 档/serial/finalized/seq/fallback 符合契约；stale/source 错误不产帧；
       PG 事务/表/单位与旧版一致；PG 失败不阻塞帧与下一 cycle；serial/volume 状态不在帧后回退。
-- [ ] 内部 retention 默认停用（`legacy_retention_enabled=false`）；true 时旧行为可测；7 天清理归 market_data。
-- [ ] 配置：`[shm]` 默认/环境变量/校验/热更新（非法保留旧值）；旧配置含 `[push]` 可加载；`config.toml.example` 同步。
-- [ ] README/CHANGELOG/版本 0.7.0 与 track-c 文档更新；`scope_check(M6)` PASS；未改 M7 文件/未部署/未联网。
+- [x] 内部 retention 默认停用（`legacy_retention_enabled=false`）；true 时旧行为可测；7 天清理归 market_data。
+- [x] 配置：`[shm]` 默认/环境变量/校验/热更新（非法保留旧值）；旧配置含 `[push]` 可加载；`config.toml.example` 同步。
+- [x] README/CHANGELOG/版本 0.7.0 与 track-c 文档更新；`scope_check(M6)` PASS；未改 M7 文件/未部署/未联网。
 
 ## 4. 证据要求
 
@@ -141,3 +142,10 @@ evidence_run(command="cargo package --locked --no-verify")
 
 - lane：`a-online-fetcher`（M6）；test red → todo green → test verify → plan accept → commit_request。
 - 合并后与 M7 并行；部署/切换由 ops 按 M7 `docs/a-online-switch.md` 执行（**开发完即切，不设双跑**）。
+
+## 验收记录
+
+- 2026-12-15T12:02:50.792Z **通过** by plan — head 69d4f1f0 (dirty)
+  - 依据: TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test --locked --test shm_publish_integration -- --ignored --test-threads=1 (exit 0)
+  - 说明: plan 验收 M6：verify 证据 E15–E23 全绿（fmt/clippy/cargo test/python/package/watchdog + PG 32 用例），scope_check PASS，Q-M6-001 测试 drift 已接受；接受并请 todo commit_request。证据见 docs/evidence/M6.jsonl。
+

@@ -1,4 +1,4 @@
-//! M3 配置：`config.toml` + 环境变量覆盖。
+//! M3–M6 配置：`config.toml` + 环境变量覆盖 + M6 热更新。
 //!
 //! 沿用 ex_monitor 的 `toml` + 环境变量覆盖模式，不发明新格式。
 //! 所有字段都有缺省值，`config.toml.example` 是完整可参考样例。
@@ -6,12 +6,19 @@
 //! `watchlist`/`periods` 用本地类型（`SymbolConfig`/`String`）反序列化，避免配置文件
 //! 与 wire 格式耦合（prost 生成类型不实现 serde）。启动时经 [`Config::to_symbols`] /
 //! [`Config::to_periods`] 映射为协议类型。
+//!
+//! M6 起：
+//! - 新增 `[shm]`（SHM 分发配置）；旧 `[push]` 节/`SPIDER_WS_URL` 等被忽略但旧配置可加载；
+//! - `legacy_retention_enabled` 默认 `false`（7 天清理唯一归 `market_data` `pg_retention`）；
+//! - [`Config::reload_from_path`] 支持按 mtime 触发的安全参数热更新，结构性参数保留旧值。
 
 use chrono::{NaiveDate, NaiveTime};
 use market_protocol::v1::{Period, Symbol};
 use serde::Deserialize;
 use std::env;
+use std::path::PathBuf;
 
+use crate::shm::{DEFAULT_SLOT_COUNT, DEFAULT_SLOT_SIZE, MIN_SLOT_SIZE, default_root};
 use crate::symbol::{market_from_str, period_from_str, symbol};
 
 /// 配置加载错误。
@@ -70,49 +77,34 @@ impl Default for PsqlConfig {
     }
 }
 
-/// WS 重连退避配置。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// 本地 SHM 分发配置（`[shm]`，M5/M6 统一帧）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ReconnectBackoff {
-    pub initial_secs: u64,
-    pub max_secs: u64,
-    pub factor: f64,
+pub struct ShmConfig {
+    /// 是否发布统一帧到本地 SHM；`false` 为软件级回滚开关（保留 PG 单写）。
+    pub enabled: bool,
+    /// SHM 根目录；缺省按平台解析（`/dev/shm/trade-cn` 或 `$TMPDIR/trade-cn`）。
+    pub root: PathBuf,
+    /// 每 kind 的槽数，必须为 2 的幂（默认 4096）。
+    pub slot_count: u32,
+    /// 每槽帧数据区字节数，最小 64（默认 2048）。
+    pub slot_size: u32,
 }
 
-impl Default for ReconnectBackoff {
+impl Default for ShmConfig {
     fn default() -> Self {
         Self {
-            initial_secs: 1,
-            max_secs: 60,
-            factor: 2.0,
-        }
-    }
-}
-
-/// 推送配置。
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct PushConfig {
-    pub ws_url: String,
-    pub reconnect_backoff: ReconnectBackoff,
-    /// 有界 WS 队列容量，0 会在 PushClient 中折算为 1。
-    pub queue_capacity: usize,
-    /// 可选 Prometheus-compatible metrics 监听地址。
-    pub metrics_bind: Option<String>,
-}
-
-impl Default for PushConfig {
-    fn default() -> Self {
-        Self {
-            ws_url: "ws://127.0.0.1:8080/ws".into(),
-            reconnect_backoff: ReconnectBackoff::default(),
-            queue_capacity: 1024,
-            metrics_bind: None,
+            enabled: true,
+            root: default_root(),
+            slot_count: DEFAULT_SLOT_COUNT,
+            slot_size: DEFAULT_SLOT_SIZE,
         }
     }
 }
 
 /// 顶层配置。
+///
+/// 未知字段（如旧 `[push]` 节）被 serde 忽略，保证旧配置文件仍可加载。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -129,10 +121,14 @@ pub struct Config {
     /// 聚合周期字符串，默认 1m/5m/1d，经 [`Config::to_periods`] 映射为协议枚举。
     pub periods: Vec<String>,
     pub psql: PsqlConfig,
-    pub push: PushConfig,
+    pub shm: ShmConfig,
     pub trading_hours: TradingHours,
     pub holidays: Vec<NaiveDate>,
+    /// 兼容旧行为的内部 retention 开关；默认 `false`（7 天清理归 `market_data`）。
+    pub legacy_retention_enabled: bool,
+    /// 已弃用（仅 `legacy_retention_enabled=true` 时用于旧行为）。
     pub keep_ticks_days: u32,
+    /// 已弃用（仅 `legacy_retention_enabled=true` 时用于旧行为）。
     pub keep_klines_days: u32,
 }
 
@@ -148,9 +144,10 @@ impl Default for Config {
             cycle_timeout_ms: 4000,
             periods: vec!["1m".into(), "5m".into(), "1d".into()],
             psql: PsqlConfig::default(),
-            push: PushConfig::default(),
+            shm: ShmConfig::default(),
             trading_hours: TradingHours::default(),
             holidays: Vec::new(),
+            legacy_retention_enabled: false,
             keep_ticks_days: 30,
             keep_klines_days: 365,
         }
@@ -159,9 +156,10 @@ impl Default for Config {
 
 impl Config {
     /// 从 `config.toml` 加载；文件不存在时用缺省值。
-    /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_WS_URL`、`SPIDER_POLL_INTERVAL_SECS`、
+    /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_POLL_INTERVAL_SECS`、
     /// `SPIDER_SOURCE_TIMEOUT_MS`、`SPIDER_CYCLE_TIMEOUT_MS`、
-    /// `SPIDER_PUSH_QUEUE_CAPACITY`、`SPIDER_PUSH_METRICS_BIND` 优先于配置文件。
+    /// `SPIDER_SHM_ENABLED`、`SPIDER_SHM_ROOT`、`SPIDER_SHM_SLOT_COUNT`、
+    /// `SPIDER_SHM_SLOT_SIZE` 优先于配置文件。
     pub fn load() -> Result<Self, ConfigError> {
         let path = env::var("SPIDER_CONFIG").unwrap_or_else(|_| "config.toml".into());
         Self::load_from_path(&path)
@@ -179,7 +177,46 @@ impl Config {
         Ok(config)
     }
 
-    /// 启动校验：源预算必须为正，且 cycle 预算至少覆盖三源各尝试一次。
+    /// 热更新：重新读取并校验 `path`；失败时返回 Err 且整体保留旧值。
+    ///
+    /// 合法时安全运行参数（`poll_interval_secs`、`cycle_timeout_ms`、`holidays`、
+    /// `shm.enabled`、`legacy_retention_enabled`）立即生效；结构性参数
+    /// （`watchlist`/`periods`/`psql`/`source_timeout_ms`/源 URL/`trading_hours`/
+    /// `shm.root`/`shm.slot_count`/`shm.slot_size`/`keep_*_days`）变更被忽略并保留旧值
+    /// （记 warn「需重启」）。
+    pub fn reload_from_path(&mut self, path: &str) -> Result<(), ConfigError> {
+        let new = Self::load_from_path(path)?;
+        let structural_changed = self.watchlist != new.watchlist
+            || self.periods != new.periods
+            || self.psql != new.psql
+            || self.source_timeout_ms != new.source_timeout_ms
+            || self.tencent_base_url != new.tencent_base_url
+            || self.sina_base_url != new.sina_base_url
+            || self.eastmoney_base_url != new.eastmoney_base_url
+            || self.trading_hours != new.trading_hours
+            || self.shm.root != new.shm.root
+            || self.shm.slot_count != new.shm.slot_count
+            || self.shm.slot_size != new.shm.slot_size
+            || self.keep_ticks_days != new.keep_ticks_days
+            || self.keep_klines_days != new.keep_klines_days;
+        if structural_changed {
+            tracing::warn!("配置结构性参数变更需重启，已保留旧值");
+        }
+        if self.keep_ticks_days != new.keep_ticks_days
+            || self.keep_klines_days != new.keep_klines_days
+        {
+            tracing::warn!("keep_ticks_days/keep_klines_days 已弃用（7 天清理归 market_data）");
+        }
+        self.poll_interval_secs = new.poll_interval_secs;
+        self.cycle_timeout_ms = new.cycle_timeout_ms;
+        self.holidays = new.holidays;
+        self.shm.enabled = new.shm.enabled;
+        self.legacy_retention_enabled = new.legacy_retention_enabled;
+        Ok(())
+    }
+
+    /// 启动校验：源预算必须为正，且 cycle 预算至少覆盖三源各尝试一次；
+    /// `[shm]` 几何必须合法（slot_count 为 2 的幂且非 0、slot_size ≥ 64）。
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.source_timeout_ms == 0 {
             return Err(ConfigError::Invalid("source_timeout_ms 必须大于 0".into()));
@@ -189,6 +226,18 @@ impl Config {
                 "cycle_timeout_ms 必须 ≥ 3 × source_timeout_ms（当前 {} < 3 × {}），\
                  保证三个源都能尝试一次",
                 self.cycle_timeout_ms, self.source_timeout_ms
+            )));
+        }
+        if self.shm.slot_count == 0 || !self.shm.slot_count.is_power_of_two() {
+            return Err(ConfigError::Invalid(format!(
+                "shm.slot_count 必须为 2 的幂（当前 {}）",
+                self.shm.slot_count
+            )));
+        }
+        if self.shm.slot_size < MIN_SLOT_SIZE {
+            return Err(ConfigError::Invalid(format!(
+                "shm.slot_size 必须 ≥ {MIN_SLOT_SIZE}（当前 {}）",
+                self.shm.slot_size
             )));
         }
         Ok(())
@@ -217,9 +266,6 @@ impl Config {
         if let Ok(v) = env::var("SPIDER_PSQL_DSN") {
             self.psql.dsn = v;
         }
-        if let Ok(v) = env::var("SPIDER_WS_URL") {
-            self.push.ws_url = v;
-        }
         if let Ok(v) = env::var("SPIDER_POLL_INTERVAL_SECS") {
             self.poll_interval_secs = v
                 .parse()
@@ -235,16 +281,23 @@ impl Config {
                 .parse()
                 .map_err(|e| ConfigError::Env(format!("SPIDER_CYCLE_TIMEOUT_MS 非法: {e}")))?;
         }
-        if let Ok(v) = env::var("SPIDER_PUSH_QUEUE_CAPACITY") {
-            self.push.queue_capacity = v
+        if let Ok(v) = env::var("SPIDER_SHM_ENABLED") {
+            self.shm.enabled = v
                 .parse()
-                .map_err(|e| ConfigError::Env(format!("SPIDER_PUSH_QUEUE_CAPACITY 非法: {e}")))?;
+                .map_err(|e| ConfigError::Env(format!("SPIDER_SHM_ENABLED 非法: {e}")))?;
         }
-        if let Ok(v) = env::var("SPIDER_PUSH_METRICS_BIND") {
-            if v.trim().is_empty() {
-                return Err(ConfigError::Env("SPIDER_PUSH_METRICS_BIND 不能为空".into()));
-            }
-            self.push.metrics_bind = Some(v);
+        if let Ok(v) = env::var("SPIDER_SHM_ROOT") {
+            self.shm.root = PathBuf::from(v);
+        }
+        if let Ok(v) = env::var("SPIDER_SHM_SLOT_COUNT") {
+            self.shm.slot_count = v
+                .parse()
+                .map_err(|e| ConfigError::Env(format!("SPIDER_SHM_SLOT_COUNT 非法: {e}")))?;
+        }
+        if let Ok(v) = env::var("SPIDER_SHM_SLOT_SIZE") {
+            self.shm.slot_size = v
+                .parse()
+                .map_err(|e| ConfigError::Env(format!("SPIDER_SHM_SLOT_SIZE 非法: {e}")))?;
         }
         Ok(())
     }
@@ -267,8 +320,10 @@ mod tests {
         );
         assert_eq!(cfg.keep_ticks_days, 30);
         assert_eq!(cfg.keep_klines_days, 365);
-        assert_eq!(cfg.push.queue_capacity, 1024);
-        assert_eq!(cfg.push.metrics_bind, None);
+        assert!(cfg.shm.enabled);
+        assert_eq!(cfg.shm.slot_count, 4096);
+        assert_eq!(cfg.shm.slot_size, 2048);
+        assert!(!cfg.legacy_retention_enabled);
         assert!(cfg.holidays.is_empty());
         assert!(cfg.watchlist.is_empty());
     }
@@ -298,6 +353,12 @@ queue_capacity = 16
 metrics_bind = "127.0.0.1:9090"
 reconnect_backoff = { initial_secs = 2, max_secs = 30, factor = 3.0 }
 
+[shm]
+enabled = false
+root = "/tmp/trade-cn-cfg-test"
+slot_count = 8
+slot_size = 256
+
 [trading_hours]
 morning_open = "09:00:00"
 morning_close = "11:30:00"
@@ -324,10 +385,10 @@ afternoon_close = "15:00:00"
         assert_eq!(cfg.periods, vec!["1m".to_string(), "5m".to_string()]);
         assert_eq!(cfg.to_periods().unwrap(), vec![Period::M1, Period::M5]);
         assert_eq!(cfg.psql.dsn, "postgres://u:p@localhost/db");
-        assert_eq!(cfg.push.ws_url, "ws://127.0.0.1:9000/ws");
-        assert_eq!(cfg.push.queue_capacity, 16);
-        assert_eq!(cfg.push.metrics_bind.as_deref(), Some("127.0.0.1:9090"));
-        assert_eq!(cfg.push.reconnect_backoff.initial_secs, 2);
+        assert!(!cfg.shm.enabled);
+        assert_eq!(cfg.shm.root, PathBuf::from("/tmp/trade-cn-cfg-test"));
+        assert_eq!(cfg.shm.slot_count, 8);
+        assert_eq!(cfg.shm.slot_size, 256);
         assert_eq!(
             cfg.holidays,
             vec![NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()]
@@ -371,6 +432,17 @@ afternoon_close = "15:00:00"
         let path = write_config(
             "timeouts_short",
             "source_timeout_ms = 800\ncycle_timeout_ms = 2000\n",
+        );
+        let err = Config::load_from_path(path.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rejects_invalid_shm_geometry() {
+        let path = write_config(
+            "shm_bad",
+            "source_timeout_ms = 800\ncycle_timeout_ms = 4000\n\n[shm]\nslot_count = 3\n",
         );
         let err = Config::load_from_path(path.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)));
