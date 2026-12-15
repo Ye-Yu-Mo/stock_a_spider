@@ -38,7 +38,10 @@ jobs:
       - name: Rust tests
         run: cargo test --locked --all-targets
 
-      - name: Python SHM client tests
+      - name: Install duckdb (Python recorder tests)
+        run: python3 -m pip install duckdb
+
+      - name: Python SHM client + book recorder tests
         run: python3 -m unittest discover -s tests/python -p 'test_*.py' -v
 
       - name: Watchdog shell tests
