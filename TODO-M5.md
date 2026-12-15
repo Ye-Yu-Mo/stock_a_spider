@@ -1,5 +1,6 @@
 ---
-status: 待实现
+sha: 9b806ac811c7b44c20d6e111c438f3e6ab19282f
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -117,13 +118,13 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] `frame.rs`：43B 信封/CRC/字段号/端序/确定性/坏帧分类全部与契约一致；canonical symbol 与 StreamKey/SeqTracker 正确；
+- [x] `frame.rs`：43B 信封/CRC/字段号/端序/确定性/坏帧分类全部与契约一致；canonical symbol 与 StreamKey/SeqTracker 正确；
       fallback `symbol_id=0` 路径可用。
-- [ ] `symbol_table.rs`：JSON v1、append-only/不复用、sha256 前缀、fallback 不分配 0。
-- [ ] `shm.rs`：头/槽字节逐字段与 market-shm v1 一致（crc 仅 frame、reserved=0、write_count/slot/epoch）；
+- [x] `symbol_table.rs`：JSON v1、append-only/不复用、sha256 前缀、fallback 不分配 0。
+- [x] `shm.rs`：头/槽字节逐字段与 market-shm v1 一致（crc 仅 frame、reserved=0、write_count/slot/epoch）；
       writer/reader roundtrip、环绕/Overwritten/Gaps/Stale/坏 crc/dropped/seqlock 压力测试全绿。
-- [ ] `python/trade_cn_shm.py`：读 Rust 写的环一致（frame 解码/头/CRC/selftest）；stdlib 无第三方依赖。
-- [ ] 测试向量 `tests/fixtures/trade_cn_vectors.json` 固定字节；`docs/a-online-client.md` 有 Rust/Python 用法；
+- [x] `python/trade_cn_shm.py`：读 Rust 写的环一致（frame 解码/头/CRC/selftest）；stdlib 无第三方依赖。
+- [x] 测试向量 `tests/fixtures/trade_cn_vectors.json` 固定字节；`docs/a-online-client.md` 有 Rust/Python 用法；
       版本/CHANGELOG/README 更新；`scope_check(M5)` PASS；未改 M6/M7 文件/未部署/未联网。
 
 ## 4. 证据要求
@@ -144,3 +145,10 @@ evidence_run(command="cargo package --locked --no-verify")
 
 - lane：`a-online-frame`（M5）；test red → todo green → test verify → plan accept → commit_request。
 - 合并后：M6（fetcher 接入/停旧路径）与 M7（5 档录制/runbook）可并行 lane；M5 API 稳定后不再改名。
+
+## 验收记录
+
+- 2026-12-15T09:53:56.590Z **通过** by plan — head 9b806ac8 (dirty)
+  - 依据: rm -rf target/package-check && mkdir -p target/package-check && tar -cf - --exclude=./target --exclude=./.git --exclude=./.mcp.json . | tar -xf - -C target/package-check && cd target/package-check && CARGO_NET_OFFLINE=true cargo package --locked --no-verify (exit 0)
+  - 说明: plan 验收 M5：verify 证据 E8–E13 全绿（fmt/clippy/test/python 12 tests/干净副本 package），scope_check PASS，契约/向量/Q-001 测试修正符合；接受并请 todo 走 commit_request。证据见 docs/evidence/M5.jsonl。
+

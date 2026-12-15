@@ -1,6 +1,6 @@
 # stock_a_spider
 
-当前版本：`v0.5.0`
+当前版本：`v0.6.0`
 
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
 
@@ -282,6 +282,9 @@ src/
 │   └── fallback.rs    #   顺序 failover 链 + 源健康观测
 ├── config.rs          # config.toml + 环境变量
 ├── db.rs              # psql 迁移 / 幂等写入 / 保留策略
+├── frame.rs           # A 股在线统一帧编解码（43B 信封 + protobuf，schema=1）
+├── shm.rs             # 本地 SHM ring v1（/dev/shm/trade-cn 读写）
+├── symbol_table.rs    # trade-cn-symbols.json v1（interned u16 符号表）
 ├── kline.rs           # kline 聚合器
 ├── push.rs            # market_protocol WS 推送
 ├── metrics.rs         # 可选 Prometheus-compatible 推送指标
@@ -296,6 +299,7 @@ src/
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+python3 -m unittest discover -s tests/python -p 'test_*.py' -v
 ```
 
 > 需 PostgreSQL 的集成测试（`tests/db_integration.rs` 与 `tests/pipeline_integration.rs`）默认 `#[ignore]`，运行时必须通过 `TEST_DATABASE_URL` 指向可丢弃的测试数据库；不会回退到 `DATABASE_URL` 或生产默认 DSN：
@@ -306,6 +310,18 @@ cargo test --locked
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test pipeline_integration -- --ignored
 > ```
+
+## v0.6.0 说明
+
+- 新增 A 股在线统一帧库（`frame.rs`：Quote 6 / Tick 7 / Bar 8，43B 大端信封 +
+  protobuf，schema=1，CRC32C）、本地 SHM ring v1 读写（`shm.rs`，`/dev/shm/trade-cn/`）
+  与符号表（`symbol_table.rs`：`trade-cn-symbols.json`，append-only，未命中
+  `symbol_id=0` fallback 不丢帧）。
+- 新增仅标准库的 Python 只读客户端 `python/trade_cn_shm.py`（`--selftest/--dump/--tail`）；
+  Rust/Python 共用固定测试向量 `tests/fixtures/trade_cn_vectors.json`。
+- 用法与消费者接法见 `docs/a-online-client.md`，wire 契约与实现确认见
+  `docs/a-online-frame-contract.md`。本版仅交付 library + client，不改运行路径
+  （fetcher 接入与录制在 M6/M7）。
 
 ## v0.5.0 说明
 

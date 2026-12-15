@@ -203,3 +203,37 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
 2. SHM 独立命名空间 `/dev/shm/trade-cn/` 与 `trade-cn-*.shm` 文件名的最终复核（quant-core 已确认 self-held，命名按本提案）。
 3. `bar` 字段口径（period 用 market_protocol.Period：1=1m/2=5m/6=1d；`bar_start_ms`=PG `klines.ts`；`finalized` 帧时机）。
 4. flags 是否需 A 股专用位（如 `no_book`）；当前沿用 Track B payload flags bit0–2。
+
+## 7. 实现确认与测试向量（M5，2026-12-15）
+
+- **实现**：`src/frame.rs`（43B 信封/CRC32C/prost 消息/canonical symbol/StreamKey/SeqTracker）、
+  `src/symbol_table.rs`（`trade-cn-symbols.json` v1，append-only/fallback 不分配 0）、
+  `src/shm.rs`（`trade-cn-*.shm` v1 头/槽布局、ShmWriter/ShmReader）、
+  `python/trade_cn_shm.py`（仅 stdlib 只读客户端 + `--selftest/--dump/--tail`）。
+  用法见 `docs/a-online-client.md`。
+- **契约对齐确认**：
+  - 信封 43B 大端字段偏移与 §1 逐字节一致；CRC32C 覆盖 `header[0..39] + payload`（§1）；
+  - `Kind` 6/7/8，protobuf 字段号按 §2/§3（Quote 1–18 含 Level 17/18 与 15/16；Tick 1–6；
+    Bar 1–13）；默认值按 proto3 省略，确定性编码；
+  - 解码校验顺序：长度 → magic → version → kind → schema_version → payload_len（≤ 1 MiB 且与
+    实际长度一致）→ crc32c → protobuf；错误分类 `bad_magic/bad_version/bad_kind/bad_schema/
+    bad_len/bad_crc/bad_payload/bad_symbol`，带偏移且不 panic；
+  - payload symbol 与 topic 一致性：`validate_symbol_matches_topic`；fallback `symbol_id=0`
+    按 `StreamKey::Topic("<kind>/<canonical>")` 分桶；
+  - SHM 64B 头 / 槽 `64 + idx*(16+slot_size)` / seqlock / `crc32c` 仅覆盖 `frame[0..len]` /
+    `reserved` 16B=0 / `symbols_sha` = 符号表 bytes SHA-256 前 8 字节 BE / `epoch` 重启 +1 /
+    slot 取写前 `write_count % slot_count` / 未用字节 0，与 §4 及 quant-core market-shm v1 一致；
+    `write_count > slot_count` 时慢读返回 Overwritten/Gaps（多段、不补 0），epoch 变化返回 Stale。
+  - `read_since` 语义补充：`seq == 0` 且 ring 未环绕时，首帧之前的序号视为流起点之前（不计
+    `lost`）；ring 已环绕或 `seq > 0` 时，首帧前缺失区间计入 `lost`（多段闭区间）。
+- **共享测试向量**：`tests/fixtures/trade_cn_vectors.json`（固定字节）：
+  - `crc32c_check`：`"123456789" → 0xe3069283`；
+  - `frame.quote` / `frame.tick` / `frame.bar` / `frame.fallback_quote`：`payload_hex` /
+    `frame_hex` / `decoded`（含 `in_vol + out_vol == total_vol` 与应用默认值省略）；
+  - `shm.header`（`QMSM` 64B 头，kind=6/slot_count=8/slot_size=512/epoch=3/write_count=17/
+    dropped=2/symbols_sha 前缀）与 `shm.slot0`（seqlock=2/len/crc32c/frame/零填充）；
+  - `symbols.json` 与 `sha256_prefix_be`。
+  - Rust（`tests/frame_contract.rs`、`tests/shm_ring.rs`）、Python（`tests/python/
+    test_trade_cn_shm.py`）与 Rust↔Python 对拍（`tests/python_shm_client.rs`）均以该文件锁定字节；
+    供 quant-core 复核，不互引 Rust crate 依赖。
+- **版本**：`stock_a_spider` 0.6.0；新增依赖 `crc32c = "0.6"`、`sha2 = "0.10"`（纯 Rust，无新增 unsafe/mmap）。

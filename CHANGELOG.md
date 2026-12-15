@@ -16,6 +16,38 @@
 
 ---
 
+## [0.6.0] - 2026-12-15
+
+### Added
+
+- A 股在线统一帧编解码库：`src/frame.rs`。43 字节大端信封 + protobuf payload
+  （`schema_version = 1`，定点 `i64 × 1e8`），`Kind` 6=quote/7=tick/8=bar；
+  Quote（含 A 股 15–18：`in_vol`/`out_vol`/五档 `bids`/`asks`）、Tick（含 6 `serial`）、
+  Bar（1–13，含 `period`/`bar_start_ms`/`bar_close_ms`/`finalized`）字段号与
+  `docs/a-online-frame-contract.md`（main + quant-core 2026-12-15 确认版）一致。
+  CRC32C 覆盖 `header[0..39] + payload`；`Frame::decode` 按契约顺序校验并返回带偏移的
+  `bad_magic`/`bad_version`/`bad_kind`/`bad_schema`/`bad_len`/`bad_crc`/`bad_payload`
+  错误，不 panic。新增 canonical symbol 规则、`StreamKey` 与 `SeqTracker`。
+- `src/symbol_table.rs`：`trade-cn-symbols.json` v1 符号表（id 唯一、非 0、重名拒绝；
+  append-only 不复用；`save_atomic` 0600 并返回文件 bytes SHA-256 前 8 字节 BE u64；
+  `resolve_or_fallback` 未命中返回 `(0, true)` 不分配 0；`SymbolRegistry` 合并 watchlist）。
+- `src/shm.rs`：本地 SHM ring v1（`trade-cn-quote/tick/bar.shm`，64B 大端头 +
+  `64 + idx*(16+slot_size)` 槽、seqlock/len/crc32c/frame，CRC 仅覆盖 `frame[0..len]`），
+  与 `quant-core/docs/market-shm.md` §1–§3 逐字节一致。`ShmWriter`（同几何保留槽内容并
+  epoch+1、奇数 seqlock normalise、不匹配原子重建、超长帧丢弃计数、`set_symbols_sha`/`sync`）；
+  `ShmReader`（`header`/`latest`/`latest_by_symbol`/`read_since`/`retained_frames`、
+  fallback `StreamKey::Topic` 分桶、多段 gap 不补 0、`Stale`/`Unstable`/坏 CRC 报错）。
+  仅用 `FileExt` pread/pwrite，无 unsafe/mmap。
+- `python/trade_cn_shm.py`：仅标准库（mmap/struct/json/hashlib + 手写 varint protobuf）
+  只读客户端：`ShmReader`、`crc32c`、`decode_frame`，CLI `--selftest <root>`、
+  `--dump <root> <kind>`、`--tail <root> <kind>`；`symbol_id=0` 按 payload symbol 分桶，
+  坏 CRC/截断/坏头返回非零。
+- 测试与向量：`tests/fixtures/trade_cn_vectors.json`（帧/头/槽/symbols 固定字节）、
+  Rust/Python 客户端测试；CI 增加 Python unittest 步骤。
+- 文档：`docs/a-online-client.md`（Rust/Python API、消费者接法、只读/禁网络约定）；
+  `docs/a-online-frame-contract.md` 补「实现确认与测试向量」小节。
+- 依赖新增 `crc32c = "0.6"`、`sha2 = "0.10"`（纯 Rust）；版本 0.5.0 → 0.6.0。
+
 ## [0.5.0] - 2026-12-05
 
 ### Added
