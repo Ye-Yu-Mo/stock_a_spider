@@ -1,9 +1,10 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.5，2026-12-15**，`plan@stock_a_spider` 更新；v0.5 增 Track C（D101–D103）：A 股在线数据内网单源、
-> 统一协议帧/SHM 分发、PG 7 天热库与每日 Parquet 收口（M4–M7），详见 `docs/a-online-inventory.md`、
+> 状态：**v0.6，2026-12-15**，`plan@stock_a_spider` 更新；v0.6：Track C（D101–D103）M4 签核 + M5/M6/M7 实现并提交；
+> 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
+> PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.5
+> 版本：v0.6
 > 程序阶段：`P3`
 > 事实来源：2026-12-04 UTC 对 leaf `/home/jas/apps/stock_a_spider` 的只读核对、本地
 > `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查；2026-12-15 Track C 为仓内代码/文档 +
@@ -370,11 +371,13 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 5. **线上 webserver 未运行**（`ws://127.0.0.1:8080` 一直 Connection refused）：不影响落库，
    但推送链路处于空转。是否要恢复/下线推送配置，请 main 确认范围。
 6. **`spider.log` 无轮转（124 MB）**：由 ops 加 logrotate 或改用 journald，不在 M1。
-7. **Track C 签核项（2026-12-15）**：M4 已批准并 commit；main 签核 + quant-core 确认已落 `docs/a-online-track-c.md` §9 /
+7. **Track C 签核与实现状态（2026-12-15）**：M4 已批准/提交；main 签核 + quant-core 确认已落 `docs/a-online-track-c.md` §9 /
    `docs/a-online-frame-contract.md` §6（kind=8 bar、quote/tick 兼容追加、symbol_id interned+fallback=0、自持
    `/dev/shm/trade-cn`、market_data 恢复导出/口径、ex_monitor v1 例外、批准 M7 5 档录制、下游读 PG 不变、ops 只读复核）。
-   M5–M7 TODO 已立：M5（帧+SHM 库）→ 合并后 M6（fetcher/单写 PG/停旧路径）与 M7（5 档录制/runbook）并行 lane；
-   用户澄清仅 crypto_lob 双跑，Track C 开发完即切、旧线保留约 1 周回滚。
+   **M5/M6/M7 已实现、验收、提交并合并 canonical**（M5 `4e928c7`/合并 `7000996`；M7 `912692c`/合并 `2420a411`；
+   M6 `870a902`/合并 `0df2cd9`），版本 v0.7.0；证据见 `docs/evidence/M5.jsonl`、`M6.jsonl`、`M7.jsonl`。
+   用户澄清仅 crypto_lob 双跑，Track C 开发完即切、旧线保留约 1 周回滚；切换/回滚可执行清单与具体 leaf 路径见
+   `docs/a-online-switch.md`（ops 执行，本仓不部署/不 ssh）。
 
 ---
 
@@ -387,3 +390,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.3 | 2026-12-05 | M2 定案：源级 800ms 预算 + cycle 4000ms + 陈旧行情防护；补 R1–R6、F8；东财并发化转出 |
 | v0.4 | 2026-12-05 | M3 定案：shell `spider_watch.sh`（不改 src）、start.sh 加锁/pid 守卫、飞书限频告警；F8 评估结论维持快速失败 |
 | v0.5 | 2026-12-15 | Track C（D101–D103）：M4–M7 立项；只读盘点 + 单源/SHM/统一帧契约提案（`docs/a-online-*.md`）；待签核 |
+| v0.6 | 2026-12-15 | Track C M4 签核 + M5/M6/M7 实现验收合并（v0.7.0：统一帧/SHM、单 fetcher 单写 PG、5 档录制 + runbook）；收尾 ops 切换/回滚清单 |

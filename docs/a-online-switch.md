@@ -4,6 +4,28 @@
 > （M5–M7）。依据 `docs/a-online-track-c.md` §7/§9、`docs/a-online-frame-contract.md`、
 > `docs/a-online-recording.md`。**本文件只提供可直接执行的 runbook；本里程碑不部署、不 ssh、不改 cron。**
 > 用户澄清（2026-12-15）：**仅 `crypto_lob` 双跑**；Track C **开发完即切、不设多日影子**；旧线保留约 1 周回滚。
+>
+> **发布物 / 基线**：canonical 合并 head 含 M5+M6+M7（`0df2cd9e`，含 M5 `4e928c7`、M7 `912692c`）；
+> leaf 部署目录 `/home/jas/apps/stock_a_spider`；新增/更新：二进制 `stock_a_spider`（v0.7.0）、
+> `python/trade_cn_shm.py`、`scripts/trade_cn_book_recorder.py`；`start.sh`/`spider_watch.sh` 不变。
+>
+> **避免与构建打架**：在独立临时目录/干净副本中从上述 SHA 构建
+> （`cargo build --release --locked`，standalone 于 `stock_a_spider/`；**不要**在
+> `/Users/jasxu/Documents/trade_system/stock_a_spider` canonical 或 `/Users/jasxu/orca/workspaces/stock_a_spider/*`
+> 已释放 lane 内运行 cargo/build），构建完记录二进制 sha256；plan/todo 本仓当前无活跃 lane/构建。
+
+## 0.1 当前事实与前置核对（2026-12-15）
+
+- [x] M5/M6/M7 已实现、verify（含 PG 集成）并合并 canonical：`7000996`（M5）、`2420a411`（M7）、`0df2cd9`（M6）；
+      测试证据 `docs/evidence/{M5,M6,M7}.jsonl`；版本 0.7.0。
+- [x] M7 录制器与 M6 SHM 兼容：同一 M5 `frame/shm` 布局 + `python/trade_cn_shm.py`；M6 不改 SHM 契约；28 Python tests 绿。
+- [ ] **ops 只读复核**（`a-online-inventory.md` §8）：leaf config/watchlist、当前 crontab（12-10 快照后变化）、
+      PG `ticks/quotes/klines` 行数/窗口、`/dev/shm` 余量、`ss -ltnp`、磁盘。
+- [ ] **market_data**：`archive_daily` 每日导出恢复（不带 `--clean`）+ `quotes`/`klines_1d` 口径确认
+      （`pg_retention` 保持 fail-closed 保行）；本仓不改其 cron/脚本。
+- [ ] 切换窗口非交易时段（避开 01:30–07:00 UTC 之外的开盘时段）；旧二进制/配置备份物料就绪；
+      确认 `/dev/shm/trade-cn` 不存在或为旧测试残留（可清理重建；不得与 `/dev/shm/qc-market-*` 混用）。
+- [ ] `ex_monitor` Air 直连腾讯为 v1 例外（不动）；下游 console/factor_maker/factor-research 仍读 PG 不变。
 
 ## 0. 前置条件（全部满足才进入部署）
 
@@ -19,38 +41,55 @@
 
 1. **确认发布物与哈希**：核对本仓合入 main 的提交/构建产物（含 `stock_a_spider` 新二进制、
    `python/trade_cn_shm.py`、`scripts/trade_cn_book_recorder.py`）sha256 与合入记录一致。
+   leaf 路径：`/home/jas/apps/stock_a_spider/`（二进制与 `config.toml`/`start.sh`/`spider_watch.sh`）；
+   记录 `sha256sum` 新二进制（旧二进制没有 `--version`，不要用参数探测版本，用 sha256 + 进程 + `ticks` 判据）。
 2. **备份旧二进制/配置**（保留约 1 周）：
 
    ```sh
+   cd /home/jas/apps/stock_a_spider
    TS=$(date -u +%Y%m%dT%H%M%SZ)
-   cp -a /path/to/stock_a_spider /path/to/stock_a_spider.backup-$TS
-   cp -a /path/to/config.toml /path/to/config.toml.backup-$TS
-   sha256sum /path/to/stock_a_spider.backup-$TS/bin/stock_a_spider | tee /tmp/backup.sha256
+   cp -a stock_a_spider stock_a_spider.backup-$TS
+   cp -a config.toml config.toml.backup-$TS 2>/dev/null || true
+   sha256sum stock_a_spider.backup-$TS | tee /tmp/stock_a_spider.backup.$TS.sha256
    ```
 
-3. **部署新二进制/配置**：安装新 `stock_a_spider` 与配置（新增 `[shm]` 配置节，root 指向
-   `/dev/shm/trade-cn`；旧二进制忽略未知字段，供回滚）。确认 `/dev/shm/trade-cn` 目录权限 `0700`、文件
-   `0600`，磁盘余量充足（leaf 约 764G 空闲；首日录制约数十 MB）。
+3. **部署新二进制/配置**：安装新 `stock_a_spider`、`python/trade_cn_shm.py`、`scripts/trade_cn_book_recorder.py`
+   （纯 Python 脚本，保持可执行/可读）。`config.toml` 可保持旧内容：新二进制自带 `[shm]` 默认
+   （`enabled=true`、root 解析为 `/dev/shm/trade-cn`）并忽略旧 `[push]` 节；如需显式配置可加
+   `[shm] enabled=true, root="/dev/shm/trade-cn", slot_count=4096, slot_size=2048`，旧二进制回滚时忽略该未知节。
+   确认 `/dev/shm/trade-cn` 目录权限 `0700`、文件 `0600`，磁盘余量充足（leaf 约 764G 空闲；每次启动 ring 约 25MB，
+   首日录制约数十 MB）。
 4. **启动 fetcher**：`./start.sh`（pid 守卫幂等），并确认 `spider_watch.sh` 看护为绿。
 5. **验证 SHM 发布**：确认 `/dev/shm/trade-cn/trade-cn-{quote,tick,bar}.shm` 与
-   `trade-cn-symbols.json` 已创建；只读检查：
+   `trade-cn-symbols.json` 已创建；只读检查（用系统 python3 即可，stdlib 客户端；或 market_data venv）：
 
    ```sh
+   cd /home/jas/apps/stock_a_spider
    python3 python/trade_cn_shm.py --selftest /dev/shm/trade-cn
    python3 python/trade_cn_shm.py --dump /dev/shm/trade-cn quote | head -c 400
+   ls -l /dev/shm/trade-cn
+   tail -30 spider.log | grep -E "shm|trade-cn|frame|cycle 完成|错误|WARN|ERROR"
    ```
 
    `write_count` 递增、`epoch` 正常、`latest age <` 阈值、`dropped=0`、无意外 seq gap、符号表 `symbols_sha`
    与文件一致。**不要手写/修改 SHM 文件。**
-6. **启动 recorder**（独立只读进程，建议用市场侧带 duckdb 的 Python）：
+6. **启动 recorder**（独立只读进程，用市场侧带 duckdb 的 Python；配置示例见 `docs/a-online-recording.md` §2）：
 
    ```sh
-   # 配置 /etc/trade-cn/book-recorder.json，见 docs/a-online-recording.md §2
-   systemctl start trade-cn-book-recorder     # 或 nohup/screen 按实际部署
-   python3 scripts/trade_cn_book_recorder.py --config /etc/trade-cn/book-recorder.json --status
+   # 示例配置 /home/jas/etc/trade-cn/book-recorder.json:
+   # {"shm_root":"/dev/shm/trade-cn","out_root":"/home/jas/data/online/trade_cn/book",
+   #  "flush_secs":5,"retention_days":30,"poll_ms":200,"shard_rows":20000,"max_part_rows":20000}
+   /home/jas/apps/market_data/.venv/bin/python \
+     /home/jas/apps/stock_a_spider/scripts/trade_cn_book_recorder.py \
+     --config /home/jas/etc/trade-cn/book-recorder.json &
+   # 或按 ops 统一 unit 启动（见 docs/a-online-recording.md 示例 unit）；--status 只读摘要：
+   /home/jas/apps/market_data/.venv/bin/python \
+     /home/jas/apps/stock_a_spider/scripts/trade_cn_book_recorder.py \
+     --config /home/jas/etc/trade-cn/book-recorder.json --status
    ```
 
-   确认输出根目录出现当日 `part-*.parquet` / `manifest.json` / `_cursor.json`；**收盘前不应有 `_SUCCESS`**。
+   确认 `/home/jas/data/online/trade_cn/book/<当日>/` 出现 `part-*.parquet` / `manifest.json` / `_cursor.json`；
+   **收盘前不应有 `_SUCCESS`**。
 7. **停旧路径**：按 M6 合入内容确认 WS `push`/`ws://127.0.0.1:8080/ws` 与 spider 内部 retention（30d/365d）
    已移除/停用；无新入站端口（`ss -ltnp` 无新增 A 股相关监听）。
 
@@ -76,18 +115,21 @@
 
 > 前置：旧二进制 `stock_a_spider.backup-<TS>` 与旧 `config.toml.backup-<TS>` 仍在；PG 表结构未变。
 
-1. 停 recorder（新增进程，可选）：`systemctl stop trade-cn-book-recorder`（已写 Parquet 保留可读）。
-2. 停新 fetcher：按现有停止方式停 `stock_a_spider`（`./stop.sh` / systemd stop；确认 pid 已退出）。
+1. 停 recorder（新增进程，可选）：停对应进程/unit（如 `systemctl stop trade-cn-book-recorder`；或 `pkill -TERM -f trade_cn_book_recorder.py`；已写 Parquet 保留可读）。
+2. 停新 fetcher：`kill -TERM $(pgrep -x stock_a_spider)`，等待进程退出（本仓没有 stop.sh；**不要 `kill -9`**）；
+   确认 `pgrep -x stock_a_spider` 为空。
 3. 还原旧二进制与配置：
 
    ```sh
-   cp -a /path/to/stock_a_spider.backup-<TS> /path/to/stock_a_spider
-   cp -a /path/to/config.toml.backup-<TS> /path/to/config.toml
+   cd /home/jas/apps/stock_a_spider
+   cp -a stock_a_spider.backup-<TS> stock_a_spider
+   cp -a config.toml.backup-<TS> config.toml 2>/dev/null || true
    ```
 
 4. 启动旧线：`./start.sh`，确认 `spider_watch.sh` 为绿。
 5. 验证 PG 继续写入：`ticks`/`quotes`/`klines` 行数与最新 ts 恢复增长、字段语义与切换前一致；下游读 PG 正常；
-   无 WS 8080 依赖问题；旧配置忽略 `[shm]` 等新字段（已由测试锁定）。
+   无 WS 8080 依赖问题（旧二进制会继续尝试 8080 重连，属旧线已知空转）；旧配置忽略 `[shm]` 等新字段
+   （已由 `tests/config_reload.rs` 锁定）。
 6. 回滚后保留现场（日志、SHM 快照信息、recorder 输出）供复盘，向 main/plan 报告。
 
 ## 4. 停旧线清单（切换后确认无需回旧路径）
@@ -109,10 +151,19 @@
 
 ```sh
 # SHM 自检（只读）
+cd /home/jas/apps/stock_a_spider
 python3 python/trade_cn_shm.py --selftest /dev/shm/trade-cn
 
+# PG 新鲜度/行数（只读；容器名/库名与线上一致）
+docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider -Atc \
+  "select 'ticks', count(*), max(ts) from ticks union all select 'quotes', count(*), max(ts) from quotes union all select 'klines', count(*), max(ts) from klines;"
+pgrep -af stock_a_spider
+tail -20 spider.log
+
 # recorder 摘要（只读）
-python3 scripts/trade_cn_book_recorder.py --config /etc/trade-cn/book-recorder.json --status
+/home/jas/apps/market_data/.venv/bin/python \
+  /home/jas/apps/stock_a_spider/scripts/trade_cn_book_recorder.py \
+  --config /home/jas/etc/trade-cn/book-recorder.json --status
 
 # 校验某日 manifest 与 part sha256（duckdb 读回）
 python3 - <<'PY'
@@ -126,5 +177,7 @@ print("ok", m["total_rows"], len(m["files"]))
 PY
 
 # 幂等 finalize（重复调用不改变 part，_SUCCESS 与 manifest 保持一致）
-python3 scripts/trade_cn_book_recorder.py --config /etc/trade-cn/book-recorder.json --finalize-date 2026-12-15
+/home/jas/apps/market_data/.venv/bin/python \
+  /home/jas/apps/stock_a_spider/scripts/trade_cn_book_recorder.py \
+  --config /home/jas/etc/trade-cn/book-recorder.json --finalize-date 2026-12-15
 ```

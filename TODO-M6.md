@@ -111,6 +111,10 @@ phase: P3
   `cargo package --locked --no-verify`
 - PG 集成：`TEST_DATABASE_URL=... cargo test --locked --test pipeline_integration -- --ignored --test-threads=1`
 - 回归：既有 scheduler/db/三源一致性/quote_snapshot 测试保持绿；`bash deploy/test_watchdog.sh`。
+- Q-M6-001 记录（2026-12-15 plan 答 A）：冻结测试 `finalize_day_publishes_finalized_bar_only_once_on_pg_retry`
+  在 cycle 断言后、`ADD CONSTRAINT` 前补 `DELETE FROM klines`（失败注入可建立且 `kline_count==0` 断言成立），
+  其余断言实现不改；Cargo.toml 全局 `[lints.clippy]` allow 移除，改为三个触发测试文件顶部最小
+  `#![allow(...)]`（未放宽实现源码 lint）；测试 hash drift 已由 verify handoff_note 接受。
 
 ## 3. 验收标准
 

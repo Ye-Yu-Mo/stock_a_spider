@@ -231,3 +231,28 @@ ops 只读复核结果；market_data 恢复导出 cron 与 `quotes`/`1d` 口径�
   - 完整回滚：停新进程 → 换回旧二进制 `stock_a_spider.backup-<日期>` + 旧 config → `./start.sh`；
     PG schema 不变，旧二进制忽略未知 `[shm]` 配置节（serde 默认忽略未知字段，`tests/config_reload.rs` 锁定）；
   - 旧二进制 v0.5.x 的 WS 推送/内部 retention 仅在旧线回滚期内可用，1 周无异常后清理。
+
+## 11. 实现与验收状态（2026-12-15）
+
+| 里程碑 | 实现 commit | 合并 commit | 验收证据 | 结果 |
+|---|---|---|---|---|
+| M4 盘点/设计/契约 | `01e22f0`、`9b806ac`、`69d4f1f` | — | docs + main/quant-core 签核 | 已签核（§9）；`a-online-inventory/frame-contract/track-c` |
+| M5 统一帧 + SHM 库/客户端 | `4e928c7` | `7000996` | `docs/evidence/M5.jsonl` E1–E13（fmt/clippy/test/Python/package；Q-M5-001 测试修正已接受） | accepted/committed |
+| M7 5 档录制 + runbook + CI | `912692c` | `2420a411` | `docs/evidence/M7.jsonl` E1–E7（py_compile/unittest 28/cargo test/package；5 档录制列/manifest/_SUCCESS/游标/保留/runbook） | accepted/committed |
+| M6 单 fetcher→SHM + 单写 PG + 停旧路径 | `870a902` | `0df2cd9` | `docs/evidence/M6.jsonl` E1–E23（fmt/clippy/cargo test 127/Python 12/package v0.7.0/watchdog/PG 16 用例；Q-M6-001 测试修正已接受） | accepted/committed |
+
+- **交付物**：Rust `src/frame.rs`/`shm.rs`/`symbol_table.rs`/`publisher.rs`（v0.7.0）；Python 客户端 `python/trade_cn_shm.py`；
+  5 档录制器 `scripts/trade_cn_book_recorder.py`；文档 `a-online-{inventory,track-c,frame-contract,client,recording,switch}.md`。
+- **兼容性核实（M6 × M7）**：M7 录制器只读 `trade-cn-quote.shm`（kind=6 Quote，含五档）与 `trade-cn-symbols.json`，
+  与 M6 publisher 的 SHM v1 布局/编码一致；M6 不改 M5 公共接口/布局；M7 不依赖 M6 内部模块（仅 Python 客户端）。
+- **部署前置（仍由 ops/main 完成，本仓未部署/未 ssh）**：
+  1. ops 只读复核（`a-online-inventory.md` §8：leaf config/watchlist、当前 cron、PG 窗口/行数、`/dev/shm`/磁盘、端口）；
+  2. `market_data` 恢复 `archive_daily` 每日导出（不带 `--clean`）并确认 `quotes`/`klines_1d` canonical 口径
+     （`pg_retention` 保持 fail-closed）；本仓未改其脚本/cron；
+  3. 切换窗口非交易时段；**仅 `crypto_lob` 双跑**——A 股开发完即切、不做多日影子、旧二进制/配置保留约 1 周回滚；
+  4. 发布物：从 canonical HEAD 构建 `stock_a_spider`（standalone `cargo build --release --locked`，在独立副本/临时目录构建，
+     **不要**在 `/Users/jasxu/Documents/trade_system/stock_a_spider` canonical 或已释放 lane worktree 里构建，避免与其它构建打架）；
+     同时拷贝 `python/trade_cn_shm.py`、`scripts/trade_cn_book_recorder.py`；
+  5. 可执行切换/回滚/验收清单：`docs/a-online-switch.md`（已补具体 leaf 路径与只读验证命令）。
+- **未做/边界**：未部署、未改 cron/线上、未碰 broker/THS/真钱/EC/ex_monitor；`a-online-frame-contract.md` 的 quant-core
+  共享测试向量位置等非阻塞项仍可后续对齐。
