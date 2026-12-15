@@ -1,5 +1,6 @@
 ---
-status: 待实现
+sha: 69d4f1f03e9dae920f3bf553079168625e4fa9c2
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -101,13 +102,13 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] recorder 可从 SHM quote 环（含 `symbol_id=0` fallback）读取增量并写 zstd Parquet（列/五档/定点正确，duckdb 读回一致）。
-- [ ] 每日目录 `part-*.parquet` + `manifest.json`（rows/sha256/范围/symbols/schema）+ `_SUCCESS`（最后写，含 manifest sha）；
+- [x] recorder 可从 SHM quote 环（含 `symbol_id=0` fallback）读取增量并写 zstd Parquet（列/五档/定点正确，duckdb 读回一致）。
+- [x] 每日目录 `part-*.parquet` + `manifest.json`（rows/sha256/范围/symbols/schema）+ `_SUCCESS`（最后写，含 manifest sha）；
       重启游标续录/去重；日期切换 finalize；`--finalize-date`/`--prune` 行为与 fail-closed 正确。
-- [ ] 配置 JSON + 热更新（非法保留旧值+告警）；保留默认 30 天且只删 `_SUCCESS` 过期日；无网络/无端口/无 PG 写。
-- [ ] `docs/a-online-recording.md` 含字段/路径/体积估算/保留/运行方式/与 PG+日导口径对齐；
+- [x] 配置 JSON + 热更新（非法保留旧值+告警）；保留默认 30 天且只删 `_SUCCESS` 过期日；无网络/无端口/无 PG 写。
+- [x] `docs/a-online-recording.md` 含字段/路径/体积估算/保留/运行方式/与 PG+日导口径对齐；
       `docs/a-online-switch.md` 含前置/部署/当日对齐/回滚/清理/停旧线清单（可直接给 ops）。
-- [ ] CI Python 步骤安装 duckdb 并跑 pytest/unittest 全绿；`scope_check(M7)` PASS；未改 M6 文件/未部署/未联网。
+- [x] CI Python 步骤安装 duckdb 并跑 pytest/unittest 全绿；`scope_check(M7)` PASS；未改 M6 文件/未部署/未联网。
 
 ## 4. 证据要求
 
@@ -126,3 +127,10 @@ evidence_run(command="cargo test --locked --all-targets")
 
 - lane：`a-online-recording`（M7）；test red → todo green → test verify → plan accept → commit_request。
 - 与 M6 并行（影响文件不重叠）；合并后 ops 按 `docs/a-online-switch.md` 执行切换/回滚（开发完即切，无多日影子）。
+
+## 验收记录
+
+- 2026-12-15T11:27:26.540Z **通过** by plan — head 69d4f1f0 (dirty)
+  - 依据: cargo test --locked --all-targets (exit 0)
+  - 说明: plan 验收 M7：verify 证据 E5–E7 全绿（py_compile、unittest 28 tests、cargo test），测试 hash 与 handoff 一致，scope_check PASS；recorder/文档/CI 符合 TODO-M7 与 main 批准（5档录制/runbook）。
+
