@@ -1,10 +1,13 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.4，2026-12-05**，`plan@stock_a_spider` 更新；v0.4 补 M3 的只读核实、设计与 F8 评估结论。
-> 版本：v0.4
+> 状态：**v0.5，2026-12-15**，`plan@stock_a_spider` 更新；v0.5 增 Track C（D101–D103）：A 股在线数据内网单源、
+> 统一协议帧/SHM 分发、PG 7 天热库与每日 Parquet 收口（M4–M7），详见 `docs/a-online-inventory.md`、
+> `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
+> 版本：v0.5
 > 程序阶段：`P3`
 > 事实来源：2026-12-04 UTC 对 leaf `/home/jas/apps/stock_a_spider` 的只读核对、本地
-> `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查。
+> `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查；2026-12-15 Track C 为仓内代码/文档 +
+> `infra/inventory`（12-10 快照）+ `infra/docs/evidence/OPS.jsonl` 的只读盘点（未 ssh）。
 > 标「读码」的结论来自仓内源码；标「实测」的来自线上只读命令。
 > 相关：伞仓 `docs/08-issues.md` B14、`docs/2026-12-04-review-and-schedule.md`。
 
@@ -143,6 +146,10 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M1 | v0.4.1 合入 main 与部署资产收口 | 自启修复进 main、版本/CHANGELOG/锁文件/执行位/部署文档一致 |
 | M2 | B14：源级超时与节假日陈旧行情防护 | 主源挂起时轮不到备源；节假日重启覆盖日线 |
 | M3 | 运行时看护与自动恢复（spider_watch） | F4：spider 退出/PG 重启后无人拉起；F2 重复拉起 |
+| M4 | Track C 在线 A 股：只读盘点 + 内网单源设计 / 统一帧扩展契约（docs，签核） | D101–D103：盘点现状/消费者/重复点，冻结帧/SHM/热库/日导出/切换设计 |
+| M5 | Track C：统一帧编解码（quote/tick/bar）+ 本地 SHM 分发库（Rust/Python client） | 与 qc-dist 43B 信封对齐；seqlock/latest+delta/seq+gap |
+| M6 | Track C：单 fetcher 唯一外部拉取点 → SHM 发布 + 同进程单写 PG 热库 + 停旧 WS/内部清理 | 帧先发布；表结构不变可回滚；停重复/旧路径 |
+| M7 | Track C：7 天热库/每日 Parquet 收口 + 不可再生录制（按签核）+ D103 切换/回滚 runbook | 协调 market_data 导出 cron/7d guard；ops 切换，旧线保留 ~1 周 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -314,6 +321,28 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 - 2026-12-07 开盘后：盘中 SIGTERM spider → ≤4 分钟恢复，ticks 继续增长。
 - 节假日误报仅能在下一个节假日观察；本次用测试覆盖时段逻辑，并在 README 写明。
 
+### M4 — Track C：在线 A 股只读盘点 + 内网单源设计 / 统一帧扩展契约（docs，签核）
+
+> 2026-12-15 · D101–D103、`trade_system/docs/13-online-data-plan.md`。**只读盘点与设计，不改线上/不部署。**
+
+#### 交付物
+
+- `docs/a-online-inventory.md`：leaf `stock_a_spider` 拉取/写 PG 链路、频率、消费者、契约与重复拉取点的只读盘点
+  （含 12-12 `archive_daily --clean` cron 被整行停用、`pg_retention` 7d 已 apply、`quotes` 无 canonical、
+  五档盘口未落盘、`ex_monitor` Air 直连腾讯、`check_freshness` 盲区等；待 ops 只读复核清单）。
+- `docs/a-online-track-c.md`：目标架构（单 fetcher → 统一帧 → SHM → 单写 PG 7 天热库/每日 Parquet）、SHM 命名空间、
+  PG/导出/保留收口、不可再生录制建议、D103 切换/回滚、里程碑 M4–M7 与跨仓 handoff。
+- `docs/a-online-frame-contract.md`：A 股帧扩展提案（Track B kind=6 quote 追加 15–18；kind=7 tick 追加 6 serial；
+  新申请 kind=8 bar；canonical symbol `SSE:`/`SZSE:`；`symbol_id` interned u16；`/dev/shm/trade-cn/` 独立 SHM）。
+- `TODO-M4.md`；签核后由 plan 补写 M5–M7 TODO（D47 just-in-time）。
+
+#### 验收标准
+
+- 盘点事实与仓内代码/文档/快照可对照；未 ssh/未改线上；`scope_check(M4)` PASS。
+- 设计覆盖 D101–D103 四要素（单 fetcher+统一帧+SHM；7d 热库+每日 Parquet；不可再生录制；D103 验证即切+旧线回滚），
+  并列出待 main/quant-core/ops/user 签核清单（`a-online-track-c.md` §9）。
+- 帧扩展与 Track B 已签核字段号兼容（字段 1–14 / 1–5 不动），并请 quant-core 确认 kind=8/扩展字段。
+
 ---
 
 ## 5. 顺序与依赖
@@ -324,6 +353,10 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 3. ops 部署与停容器演练在**非交易时段**（A 股盘中 01:30–07:00 UTC 之外）。
 4. ticks 恢复核验在**下一个交易时段**（2026-12-07 01:30 UTC 开盘后）。
 5. M2 之后接 M3（2026-12-04 决定）；每个里程碑开始前由 main 切 `active_repo` 并释放串行锁。
+6. **Track C（M4–M7）**：M4 盘点/设计/契约 docs 先交 main 与 quant-core 签核（帧 kind=8/扩展字段、SHM 归属、
+   `market_data` 每日导出与 7d guard、`ex_monitor` 例外、5 档录制）；签核后 M5（帧+SHM 库）→ M6（fetcher+PG 单写+停旧路径）
+   → M7（热库/日导出收口 + 可选录制 + ops runbook）。M5–M7 每次 `scope_check` → todo lane（red→green→verify）→ plan 验收；
+   部署/切换/回滚由 ops 按 runbook 执行，保留旧二进制约 1 周回滚（D103）。
 
 ---
 
@@ -337,6 +370,9 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 5. **线上 webserver 未运行**（`ws://127.0.0.1:8080` 一直 Connection refused）：不影响落库，
    但推送链路处于空转。是否要恢复/下线推送配置，请 main 确认范围。
 6. **`spider.log` 无轮转（124 MB）**：由 ops 加 logrotate 或改用 journald，不在 M1。
+7. **Track C 签核项（2026-12-15）**：帧扩展 kind=8/15–18/serial、A 股 symbol_id interned、`/dev/shm/trade-cn` 自持
+   SHM reader、`market_data` 恢复 `archive_daily` 每日导出（12-12 起可能停摆）/`quotes`/`1d` canonical 口径、
+   `ex_monitor` 直连腾讯例外或跨主机接入、5 档盘口每日录制、下游是否切 SHM——详见 `docs/a-online-track-c.md` §9。
 
 ---
 
@@ -348,3 +384,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.2 | 2026-12-04 | 按 main 决定更新：M1 加本地 annotated tag 与 README "无 --version" 注记；F4 立项 M3；B2 转出；演练只 `docker stop` |
 | v0.3 | 2026-12-05 | M2 定案：源级 800ms 预算 + cycle 4000ms + 陈旧行情防护；补 R1–R6、F8；东财并发化转出 |
 | v0.4 | 2026-12-05 | M3 定案：shell `spider_watch.sh`（不改 src）、start.sh 加锁/pid 守卫、飞书限频告警；F8 评估结论维持快速失败 |
+| v0.5 | 2026-12-15 | Track C（D101–D103）：M4–M7 立项；只读盘点 + 单源/SHM/统一帧契约提案（`docs/a-online-*.md`）；待签核 |
