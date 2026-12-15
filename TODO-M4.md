@@ -1,5 +1,6 @@
 ---
-status: 待实现
+sha: 7d4f8c7ad606e0666cbf2c2cdb5d815a70af4ffe
+status: accepted
 tdd: false
 phase: P3
 ---
@@ -72,14 +73,14 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] `a-online-inventory.md` 覆盖：拉取源与三源/超时/单位、三张 PG 表 schema/写语义/频率/体量、五档未落盘、
+- [x] `a-online-inventory.md` 覆盖：拉取源与三源/超时/单位、三张 PG 表 schema/写语义/频率/体量、五档未落盘、
       消费者矩阵（factor_maker/console/market_data archive+retention+backup+freshness/factor-research/ex_monitor）、
       进程与定时（标快照/证据/待复核）、重复拉取点、保留/导出三处重叠与 12-12 导出 cron 风险、不可再生清单、ops 复核清单。
-- [ ] `a-online-track-c.md` 含：目标架构（单 fetcher→帧→SHM→PG 7d/日导出）、PG writer 同进程与 schema 不变理由、
+- [x] `a-online-track-c.md` 含：目标架构（单 fetcher→帧→SHM→PG 7d/日导出）、PG writer 同进程与 schema 不变理由、
       SHM 命名空间与符号表、D103 切换/回滚、M5–M7 拆分、跨仓 handoff、§9 签核清单。
-- [ ] `a-online-frame-contract.md` 含：43B 信封、kind=6/7 兼容追加字段、kind=8 bar 定义、canonical symbol/market/
+- [x] `a-online-frame-contract.md` 含：43B 信封、kind=6/7 兼容追加字段、kind=8 bar 定义、canonical symbol/market/
       symbol_id 约定、定点/单位/flags/坏帧/seq/兼容与待 quant-core 确认清单。
-- [ ] 未改代码/未部署/未 ssh；`scope_check(M4)` PASS。
+- [x] 未改代码/未部署/未 ssh；`scope_check(M4)` PASS。
 
 ## 4. 证据要求
 
@@ -96,3 +97,10 @@ evidence_run(command="git diff --stat && git status --short")
 - 跨仓 handoff：quant-core（kind=8/扩展字段/SHM reader）、market_data（archive_daily 恢复/`quotes`/`1d` 口径）、
   infra/ops（只读复核/切换/回滚）、factor_maker/console/factor-research（PG 不变，可选 SHM client）、
   ex_monitor（重复拉取点例外/后续接入）。
+
+## 验收记录
+
+- 2026-12-15T13:56:19.592Z **通过** by plan — head 7d4f8c7a (dirty)
+  - 依据: git log --oneline -6 && ls -l docs/a-online-inventory.md docs/a-online-track-c.md docs/a-online-frame-contract.md && grep -n "M4" PLAN.md | head (exit 0)
+  - 说明: plan 验收 M4 docs-only closure：三份盘点/设计/契约文档已提交并签核（01e22f0/9b806ac/7d4f8c7/e1e9e25），main+quant-core 确认，证据 E1 scope_check PASS；已补 TODO-M4 §6 closure 记录。M5–M7 已实现合并。 注意：最新证据之后工作区又发生了变化，建议重新跑 evidence_run。
+
