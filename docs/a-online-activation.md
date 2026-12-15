@@ -1,0 +1,180 @@
+# Track C · M6 v3 激活失败复盘与 S1–S3 验收/切流清单
+
+> 2026-12-15 · plan@stock_a_spider。范围：M6 v0.7.0（`0df2cd9e`）激活、SHM/PG 单写、M7 五档 recorder、看门狗/锁继承、
+> v3 回滚库、切流收尾与 1 周回滚窗口。依据：`docs/a-online-switch.md`、`docs/a-online-track-c.md` §11、
+> `infra/docs/evidence/OPS.jsonl`（`op-mxz...`）、`infra/scripts/apply_online_track_c_m6_activate.sh`（v3）、
+> `infra/scripts/lib_online_track_c_m6_rollback.sh`。**plan 不 ssh/不部署；ops 项由 main 转 ops@infra/M6。**
+
+## 0. 当前状态（2026-12-15 13:52 UTC / 北京 21:52，非交易时段）
+
+| 项 | 事实（OPS 证据） |
+|---|---|
+| M6 激活 v3（`op-mxor6i94-c55704`） | **exit=1**，已自动回滚 |
+| 失败点 | `MISSING_PIPELINE_LOG`：preflight 已通过（stage sha、cron gate、旧 pid 1874317/旧 sha `131eed5b`/cfg `5c50b2f1`、8080 无监听）；swap 后新 pid 2248296 启动、新 sha `93f9e221`、日志已有 加载配置/shm_root//dev/shm/trade-cn/SHM 发布器初始化完成；但在 grep `spider 管道启动完成` 时缺失 |
+| 根因（plan 判断，读脚本+日志） | **activation 脚本 readiness 竞态**：`new_start_ok` 只等 `SHM 发布器初始化完成`（publisher 构造完立即打印）就退出等待，紧接着立即 grep `spider 管道启动完成`；而该日志在 `pipeline.seed().await?` 之后，seed 对 200 标的逐条查 PG（max_serial/latest_quote/load_current_klines）可能超过数秒 → 立即 grep 必然可能落空。**非二进制/seed 失败证据**：日志已到 SHM 初始化、进程 2248296 存活到 rollback 停止；rollback 正常停新启旧 |
+| 回滚结果（v3 统一回滚库 known 模式） | **成功**：停新 pid 2248296；恢复旧 binary sha `131eed5b` / 旧 cfg `5c50b2f1`；起旧 pid 2248655；`watchdog_healthy state=failures=0`；`ROLLBACK_COMPLETED` |
+| 现场残留（**v4 前置必须处理**） | ① `/dev/shm/trade-cn` 被保留（`SHM_PRESERVED`，含 3 个 `.shm` + `trade-cn-symbols.json`，权限 0700/0600；旧 binary 不用该目录）；v3 脚本 preflight 有 `if [ -e "$M6_SHM" ]; then ABORT_SHM_TRADE_CN_EXISTS` → **不清理/归档会被 v4 直接拒**。② 备份文件 `stock_a_spider.backup-20261215T135241Z`、`config.toml.backup-20261215T135241Z`、`.sha256` 留在 `/home/jas/apps/stock_a_spider`（回滚物料，保留）。③ recorder unit 尚未创建（失败点在 recorder 之前）；④ `spider.log` 是旧线回滚后日志 |
+| 时间窗 | 当前 UTC 13:52 = 北京 21:52，A 股已收盘；**启动后到下一交易时段 2026-12-16 01:30–07:00 UTC（北京 09:30–15:00）前不会产帧/写 ticks**。非交易时段只能做启动/SHM 文件/recorder active/锁/watchdog 静态验收；动态验收必须等下一交易时段 |
+
+## 1. S1 — v4 激活与非交易冒烟（ops 执行，plan 验收）
+
+### 1.1 ops 需修改/确认（交 main 转 ops@infra/M6，plan 不直接发 ops_request）
+
+1. **修 readiness 竞态**：v4 脚本 `new_start_ok` 循环等待日志同时包含 `SHM 发布器初始化完成` **与**
+   `spider 管道启动完成`（上限 30–60s；超时输出 `tail -50 spider.log` 后失败触发回滚）。不建议通过增加 sleep 蒙混。
+2. **处理保留的 `/dev/shm/trade-cn`**：v4 preflight 前确认旧线未使用该目录（旧 v0.5.0 无 SHM），由 ops 归档到
+   备份目录（如 `/home/jas/data/backups/m6-shm-trade-cn-<TS>/`，保留 header/symbols 供复盘）后移除
+   `/dev/shm/trade-cn`，再允许新启动创建；或在脚本内显式做同样的归档+重建并打印。禁止与 `/dev/shm/qc-market-*` 混用。
+3. **保留旧备份**：`stock_a_spider.backup-20261215T135241Z` 等保留约 1 周；v4 会再生成新的 `-<新TS>` 备份，按需保留两份。
+4. 其余 v3 收紧保持不变：`8>&-` 锁继承、flock 唯一、身份/哈希/锁内复查、cron gate、无数据/M82 任务、
+   临时 SHA→原子 mv→盘上 SHA、陷阱统一走 `m6_rollback_core`、recorder journal 无 error、SHM 文件未被 recorder 改写。
+
+### 1.2 非交易时段验收证据（ops 回传 OPS.jsonl + plan 记，不得 `|| true` 吞错）
+
+- [ ] **身份/版本**：`pgrep -af stock_a_spider` 恰 1 个；`stock_a_spider` 盘上/`/proc/pid/exe` sha =
+      `93f9e2218469eaf879638f227f2e581e0d3cbc2773484b1da5d56f24d1d1eb6c`；`config.toml` sha = `5c50b2f1…`
+      （或 ops 明确记录新的合法 cfg sha）；日志含 加载配置 / shm_root / `/dev/shm/trade-cn` / SHM 发布器初始化完成 /
+      `spider 管道启动完成`；无 `WS 连接失败|ERROR|panic|PoolTimedOut`。
+- [ ] **SHM 文件**：`/dev/shm/trade-cn` 0700；`trade-cn-{quote,tick,bar}.shm` + `trade-cn-symbols.json` 0600；
+      selftest `{"ok":true,...}`；`kinds == {quote,tick,bar}`；symbols 数量 = 200（与当前 watchlist 一致）；
+      `header.epoch` 正常（首次=1）；非交易时段 `write_count` 可为 0（正常；记录即可，不要求递增）。
+- [ ] **M7 recorder**：用户 unit `trade-cn-book-recorder.service` active/running（或 ops 等价启动），
+      `--status` 输出合法 JSON；`/home/jas/data/online/trade_cn/book/` 当日目录可暂为空（非交易无帧），无 error/traceback；
+      SHM 文件 `stat -c '%n %s %Y'` sha 在 recorder 启动前后一致（只读证明）。
+- [ ] **看门狗/锁继承**：`spider_watch.sh` 实际运行且健康（`failures=0`）；确认 `start.sh` 调用使用 `8>&-`，
+      flock 可被 watchdog 再次获取（无继承锁挂死）。
+- [ ] **单写/PG 基线**：`ticks`/`quotes`/`klines` 行数与最新 ts 记录为基线；旧 binary 未运行；无其它 A 股拉取进程；
+      `ss -ltnp` 无 8080、无新增 A 股监听；PG 5432 仅既有监听。
+- [ ] **旧路径已停**：日志无 WS 推送；`legacy_retention_enabled=false` 的弃用 warning 出现；无 `DELETE FROM ticks/klines`。
+- [ ] **回滚物料**：新备份文件存在且 sha256 校验；旧 binary/config 可随时 `m6_rollback_core new` 回滚（脚本/dry 说明）。
+- [ ] 记录：`OPS.jsonl` 完整输出 + plan 写本文件 §5「S1 验收记录」。
+
+## 2. S2 — 次一交易时段 live 验收（2026-12-16 01:30–07:00 UTC，ops 只读观察）
+
+> **触发**：S1 全绿后等待首个交易时段；期间不重启/不改配置。任一硬门失败 → 立即按 rollback（`new` 模式）回旧线并保留现场。
+
+- [ ] **SHM 帧（交易时段内两次采样 ≥60s）**：
+      `trade-cn-quote.shm`/`tick.shm`/`bar.shm` `write_count` 递增；`epoch` 不变（除非重启）；`dropped=0`；
+      `--selftest` 仍 ok；Python client `--dump quote` / 自定义只读抽样：symbol / market(3/4) / `in_vol+out_vol=total_vol` /
+      五档 bids/asks / flags 合理；`seq` 每 `(kind, StreamKey)` 连续无意外 gap（next seq = last+1，fallback id=0 按 symbol 分桶）；
+      最老槽未被覆盖（write_count - last_seen ≤ slot_count）或记录 Overwritten（仅当读者慢；非写者问题）。
+- [ ] **PG 单写**：`pgrep -x stock_a_spider` 始终 1 个；`ticks`/`quotes`/`klines` 行数持续增长、`max(ts)` 进入当前交易日；
+      抽样标的 `price/open/high/low/close/volume/amount` 与旧语义一致（同一源、单位）；`quotes` upsert 正常；
+      `klines` 1m/5m/1d active + 收盘 finalize 正常；`ticks.serial` 每标的每日单调连续；`db_failed/shm_errors/fallback_symbols`
+      日志观察（`fallback` 应 0；如 >0 说明符号表有缺，记录不阻断）；日志无 ERROR/panic/PoolTimedOut。
+- [ ] **下游读 PG（代码不改）**：`factor_maker`（盘中轮/预检读 `klines A 1d`）、`console`（1m/实时价接口 200）、
+      `factor-research` 手工 1m 查询正常；无连接错误。
+- [ ] **M7 recorder 可回放**：当日目录出现 `part-*.parquet` + `manifest.json` + `_cursor.json`（收盘前无 `_SUCCESS`）；
+      manifest rows/sha256 与文件 bytes 一致、symbols 非空、范围 ts 合理；duckdb 读回列顺序/定点/五档缺失 NULL 规则正确；
+      收盘后 `--finalize-date <当日>` 写 `_SUCCESS`（manifest_sha256 与 manifest bytes sha 一致、total_rows 一致），重复 finalize 幂等；
+      `--status` rows/bytes 记录用于校准 retention（默认 30 天）。
+- [ ] **日导出/保留闭环**：收盘后 `market_data archive_daily`（`--export-only`，不带 `--clean`）产出当日
+      `cn/ticks`/`cn/bars_1m`/`cn/bars_5m` canonical（按 market_data 确认的 quotes/1d 口径）；次日 `pg_retention`
+      日志无 `verify_failed`（fail-closed 保行）；确认 7 天清理仍由 `pg_retention` 唯一执行（spider 不删）。
+- [ ] **看门狗/健康**：交易时段 `spider_watch.sh` 新鲜度判据绿（`now - max(ticks.ts) ≤180s`、无连续告警）；
+      `watchdog.log`/状态正常；M7 recorder 无 error/traceback。
+- [ ] **外部单点核对**：除 `ex_monitor` v1 例外（Air 下单取价）外无第二个 A 股连续拉取者；8080 无监听/无 WS 重连日志。
+- [ ] **资源/回滚窗口**：记录当日 `manifest` rows/bytes、`/dev/shm/trade-cn` 大小、磁盘余量；旧 binary/config backup
+      完整保留；回滚触发判据与操作演练（如需）确认。
+
+## 3. S3 — 切流收尾清单（S2 全绿后）
+
+- [ ] **旧 WS 8080 push**：v0.7.0 已移除 `push` 模块/依赖；核对 leaf 无 8080 监听、日志无 WS 连接失败；
+      旧配置 `[push]` 被忽略（无行为）；1 周回滚期内旧 binary 仍保留（回滚旧线时会恢复 WS 空转日志，属已知）。
+- [ ] **内部 retention 停用**：`legacy_retention_enabled=false`（默认）；确认日志打印内部 retention 默认停用；
+      `pg_retention` 为唯一 7 天清理 owner；`archive_daily --clean` 不再启用（market_data 确认）。
+- [ ] **旧线回滚窗口**：旧 binary/config backup 保留约 1 周（至 2026-12-23）；窗口内保留回滚命令
+      `bash infra/scripts/apply_online_track_c_m6_rollback.sh <TS>`（或 lib `m6_rollback_core new`）与联系人/触发门；
+      窗口结束后再清 backup/旧 `[push]` 残留（需 ops 清单与 main 确认）。
+- [ ] **M4 签核收口**：M4 为 docs/签核里程碑（`tdd: false`），文档已提交（`01e22f0`/`9b806ac`/`7d4f8c7`）；
+      建议在 PLAN/状态中标记 docs 签核完成；若 workflow 必须 committed，可走一个 `tdd: false` 的 docs 收口 lane
+      （只提交 TODO-M4 状态/证据记录，不改源码）——请 main 定口径。
+- [ ] **docs/13 进度**：将 Track C 状态同步给 main 写入 `docs/13-online-data-plan.md`（见 §4 草稿）；
+      `infra/inventory`（/dev/shm/trade-cn、recorder unit、stock_a_spider 版本/sha、cron/定态）由 main/ops 更新。
+- [ ] **不碰**：EC/THS/broker 真钱参数、ex_monitor、台股/LOB 其它轨；不改 PG schema。
+
+## 4. docs/13 Track C 进度更新草稿（供 main 写入伞仓）
+
+> - **2026-12-15 Track C**：M5/M6/M7 已实现并合并 `7d4f8c7`（v0.7.0：统一帧/SHM v1、单 fetcher 单写 PG、5 档每日录制；
+>   `docs/a-online-{inventory,track-c,frame-contract,client,recording,switch,activation}.md`）。S1 激活 v3 因 readiness 竞态自动回滚
+>   （回滚库 known 模式验证成功）；v4 待 ops 修 readiness + 清理保留 SHM 后激活；非交易冒烟通过后，下一个 A 股交易时段
+>   （12-16 01:30–07:00 UTC）做 live 验收（SHM/PG/recorder/PG 下游/看门狗），收盘后验证 archive_daily 与 pg_retention 闭环；
+>   旧线约 1 周回滚。
+
+## 5. 验收记录（plan 填写）
+
+### S1 验收记录
+
+- （待 ops v4 回传 `OPS.jsonl` 后填写：op id / exit / binary sha / pid / selftest 输出 / symbols / recorder status / watchdog / backup / 结论）
+
+### S2 验收记录
+
+- （待 12-16 交易时段后填写）
+
+### 回滚确认
+
+- v3 已知模式回滚（`op-mxor6i94-c55704`）：**通过**（旧 binary `131eed5b` + 旧 cfg `5c50b2f1` 恢复、旧 pid 2248655 起、
+  watchdog healthy、SHM 保留；未改动 PG schema/数据；失败发生在非交易时段，无 tick 丢失）。
+- v4 前置：清理/归档保留的 `/dev/shm/trade-cn`；旧备份保留；rollback 脚本 `new` 模式待 S1 确认可在需要时使用。
+
+## 6. 交给 ops@infra/M6 的 observe/verify 需求清单（由 main 转达；plan 不代发 ops_request）
+
+> 所有 op 仍走 `ops_request` 本仓 `infra` → main 批准 → `ops_apply`；只读观察不得 `|| true` 吞错；输出落
+> `infra/docs/evidence/OPS.jsonl`。任何一步失败不得改 broker/THS/真钱/EC。
+
+### OP-V4（变更，必须；修 v3 readiness + 清理失败现场）
+
+- [ ] `apply_online_track_c_m6_activate.sh`：
+  1. `new_start_ok` 等待日志同时出现 `SHM 发布器初始化完成` **与** `spider 管道启动完成`（30–60s 超时；
+     超时 `tail -50 spider.log` 再失败触发统一回滚）；后续 grep 保持不变。
+  2. 启动前处理保留的 `/dev/shm/trade-cn`：确认旧线（v0.5.0）不引用该目录；归档到
+     `/home/jas/data/backups/m6-shm-trade-cn-<TS>/`（保留新目录清单/header/symbols 供复盘）并移除
+     `/dev/shm/trade-cn`；若脚本采用显式归档+重建，同样打印归档路径。禁止直接静默删除或与 `/dev/shm/qc-market-*` 混用。
+  3. 保留 v3 一切收紧：`8>&-` 锁继承、flock 唯一、锁内身份/哈希/严格 cron gate/无数据与 M82 任务、临时 SHA→原子 mv→盘上 SHA、
+     陷阱统一走 `m6_rollback_core`、recorder/SHM 只读检查；旧备份保留（含 v3 的 `20261215T135241Z`）。
+  4. 本地全量模拟 `test_m6_safety_sim.sh` 绿（含 Scenario 8）；重新计算并登记脚本 sha。
+- [ ] 执行结果（OPS 输出需含，供 S1 验收）：
+  - 最终 `ACTIVATION_OK backup_ts=…`；`new_pid`、`new_proc_sha=93f9e221…`、`log` 含全部 5 个启动标记、无 BAD_NEW_LOG；
+  - SHM selftest `{"ok":true}` + kinds `{quote,tick,bar}` + symbols=200 + 0700/0600 清单；
+  - watchdog 实际健康 `failures=0`；recorder `active/running`、`--status` 合法 JSON、journal 无 error、SHM stat sha 前后一致；
+  - `ss -ltnp` 无 8080、无新增 A 股监听；`pgrep -x stock_a_spider` 恰 1；
+  - 备份文件 sha256 校验；旧 binary/config 保留路径与 sha。
+
+### OP-S1（只读补充观察；可与 OP-V4 同输出，不够则单独只读 op）
+
+- [ ] `/home/jas/apps/stock_a_spider`：`sha256sum stock_a_spider config.toml python/trade_cn_shm.py scripts/trade_cn_book_recorder.py`；
+      `pgrep -af stock_a_spider`；`tail -40 spider.log`（启动标记 + 无 WS/ERROR）+ 确认 `legacy_retention_enabled=false` 警告；
+      `/dev/shm/trade-cn` 目录/文件权限、header `epoch/write_count`（非交易 0 可接受，记录）；
+      `/home/jas/data/backups/m6-shm-trade-cn-<TS>/` 归档路径。
+- [ ] `systemctl --user is-active trade-cn-book-recorder.service` + `journalctl --user -u ... -n 20` +
+      `--status` JSON；`/home/jas/data/online/trade_cn/book/` 目录状态（非交易可为空，记录）。
+- [ ] 基线（只读，供 S2 对比）：`docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider -Atc` 查询
+      `ticks`/`quotes`/`klines` 的 `count(*)`/`max(ts)`/`min(ts)`；`ss -ltnp`；`df -h /` 与 `/dev/shm` 大小。
+
+### OP-S2（只读 live 观察，下一 A 股交易时段 2026-12-16 01:30–07:00 UTC）
+
+- [ ] 交易时段开始后（如 01:45 UTC 起）两次采样（间隔 ≥60s）：
+  `trade_cn_shm.py --selftest /dev/shm/trade-cn`、`--dump` quote/tick/bar 头部、header `write_count/epoch/dropped`；
+  SHM 六/三个文件大小与 mtime；`pgrep -x stock_a_spider` 始终 1；`ss -ltnp` 无 8080/新增监听；
+  `spider.log` 近 30 行（cycle 完成 stats: frames_*/shm_errors/db_failed/fallback_symbols；无 ERROR/panic/PoolTimedOut）。
+- [ ] PG：`ticks`/`quotes`/`klines` 行数与 `max(ts)` 进入当日、较基线增长；抽样 2–3 个标的**与旧线等价字段**（同一源）及
+  `serial` 连续、`klines` 1m active/收盘 finalize；`db_failed`/`shm_errors` 计数。
+- [ ] 下游只读：`curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8501/api/v1/meta`；
+      factor_maker 盘中轮/日志无 psql/Kline 报错；console 盘中价接口/页面正常（下游代码未改，仅读 PG）。
+- [ ] M7 recorder：`systemctl --user active`/journal 无 error；当日 `part-*.parquet` + `manifest.json` + `_cursor.json` 更新；
+      `--status` JSON rows/bytes；duckdb `SELECT count(*), min(ts_exchange_ms), max(ts_exchange_ms) FROM read_parquet(...)`
+      与 manifest 对照；收盘后 `--finalize-date <当日>` → `_SUCCESS`（manifest sha/rows 一致）、重复 finalize 幂等；
+      `stat` SHM 未被 recorder 改写。
+- [ ] 收盘后：`archive_daily --export-only` 产出当日 `cn/ticks`/`cn/bars_1m`/`cn/bars_5m` canonical（与 main/market_data 确认口径）；
+      次日 `pg_retention` 日志无 verify_failed；`check_freshness` 观察（若覆盖）。
+- [ ] 资源/IP：`/dev/shm/trade-cn` 占用、磁盘余量、首日录制 rows/bytes（供 retention 校准）；外部无第二个 A 股连续拉取者
+      （ex_monitor v1 例外除外）。
+
+### OP-S3（收尾/清理，S2 通过且 1 周回滚窗口结束后；另批）
+
+- [ ] 清理超过回滚窗口的旧备份（`stock_a_spider.backup-20261215T135241Z` 与 v4 新 backup、`config.toml.backup-*`），
+      先确认无回滚需要、main 批准；保留 `/home/jas/data/backups/m6-shm-trade-cn-<TS>/` 复盘目录按 main 指示。
+- [ ] 复核 recorder 保留/清理（`--prune` 仅删过期且带 `_SUCCESS` 的日期；默认 30 天，按首日实测调整）；
+      确认 8080 无监听、`pg_retention` 唯一清理、无新增端口。
+- [ ] 如 S1/S2 任一硬门失败触发回滚：走 lib `m6_rollback_core new`（先批准回滚 op），恢复旧 binary/config、
+      停 recorder、保留现场；回滚后向 main/plan 报告并复盘（不改 PG schema）。

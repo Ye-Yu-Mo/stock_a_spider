@@ -3,6 +3,7 @@
 > 2026-12-15 · plan@stock_a_spider / todo@stock_a_spider。适用：A 股在线统一帧 + 本地 SHM + 5 档录制
 > （M5–M7）。依据 `docs/a-online-track-c.md` §7/§9、`docs/a-online-frame-contract.md`、
 > `docs/a-online-recording.md`。**本文件只提供可直接执行的 runbook；本里程碑不部署、不 ssh、不改 cron。**
+> **激活/验收状态与 ops 需求清单见 `docs/a-online-activation.md`（v3 失败复盘、S1–S3、OP-V4/S1/S2/S3）**。
 > 用户澄清（2026-12-15）：**仅 `crypto_lob` 双跑**；Track C **开发完即切、不设多日影子**；旧线保留约 1 周回滚。
 >
 > **发布物 / 基线**：canonical 合并 head 含 M5+M6+M7（`0df2cd9e`，含 M5 `4e928c7`、M7 `912692c`）；
