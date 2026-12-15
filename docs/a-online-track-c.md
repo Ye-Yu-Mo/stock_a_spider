@@ -114,10 +114,12 @@
   当前由 `archive_daily` 每日导出 canonical Parquet（cron 断点修复后）。
 - **当前未录**：五档盘口 `QuoteSnapshot`（腾讯/新浪每轮提供 5 档买卖，现仅内存→死 WS）；
   `quotes` 表仅最新覆盖。
-- **建议**：M6 起 quote 帧（kind=6）始终携带五档（零额外拉取、约 +150B/帧）；若 main/user 同意，
-  M7 增加**可选**每日录制：由 fetcher 或小 recorder（读 SHM 或同进程）按交易日把 quote 帧落 Parquet
-  （列：ts、recv_ms、symbol、price、量/额、内外盘、bids/asks 五档、flags；含 manifest/sha；估 ~74 万帧/日，
-  zstd parquet 约数十 MB/日；leaf 764G 空闲）。**若未签核则只发帧不落盘**（需查可重放时已错过）。
+- **已批准（main 2026-12-15）**：M6 起 quote 帧（kind=6）始终携带五档（零额外拉取、约 +150B/帧）；
+  **M7 增加每日录制（不可再生能录就录）**：按交易日把 quote 帧落 Parquet（压缩；列：ts、recv_ms、symbol、
+  price、量/额、内外盘、bids/asks 五档、flags）+ `manifest.json`（rows/sha256/范围/schema）+ `_SUCCESS`
+  （最后写）；估 ~74 万帧/日、zstd parquet 约数十 MB/日；配保留/清理（热保留与 ack/清理策略按体积实测定，
+  leaf 764G 空闲）；与 PG 7 天热库/日导 Parquet 口径对齐（同源同字段语义，可在盘中由 recorder 消费 SHM 全量帧，
+  不新增外部拉取）。
 - 1d K 线可由离线日线源回补，不强制录 PG 1d 历史。
 - 不扩 watchlist、不采全市场/逐笔（源不提供）。
 
@@ -125,14 +127,24 @@
 
 - **`ex_monitor`（MacBook Air）**：母单提交时直接 `qt.gtimg.cn` 取单个 ETF 报价（`ex_monitor/src/run.rs:1830`
   附近；`quote.rs`），另有新浪 IM/IC 期货。它是执行路径的短请求，不在 leaf，也没有 leaf→Air 行情分发契约。
-  **建议**：本批把 A 股现货实时行情主源收敛到 `stock_a_spider`；`ex_monitor` 的 ETF 取价**保留为执行路径例外**
-  （或后续改为经现有隧道读 leaf SHM/由 broker 报价；属 ex_monitor 仓另议）。请 main 确认，不在本仓私改 ex_monitor。
+  **main 签核（2026-12-15）：v1 例外**——保留现路径、不接入 leaf SHM、不动 ex_monitor；后续 broker 优化再评估。
+  已写入本文件「例外清单」；本仓与其它轨不得把该路径当作重复拉取改造对象。
 - `scripts/research/contest_mark.py`（手工研究）、`cb_update.py`（可转债日线）、`console/fx.py`（FX）不属于
   A 股在线实时行情，不入本轨。
 - 台股在线（`quote_samples`、klines tw）与币圈/LOB 共享同一 PG 实例但不同表/写入者：本轨只动 A 股在线三表，
   不改台股/权益/ex_monitor/tw_paper/journal。
 
+### 例外清单（v1）
+
+| 例外 | 位置 | 保留理由 | 后续 |
+|---|---|---|---|
+| `ex_monitor` 直接取 Tencent ETF 报价（+Sina IM/IC 期货） | MacBook Air 下单路径 | 事件驱动单只短请求；跨主机执行路径、无 leaf→Air 分发契约；main 2026-12-15 定为 v1 例外 | broker 优化时再评估（接 broker 报价/隧道读 SHM）；本批不动 ex_monitor |
+| `cb_update.py`（可转债日线）、`console/fx.py`（FX）、研究脚本手工取价 | market_data / console / research | 不同资产/频率/用途，不属于 A 股在线实时行情 | 按各自仓规划 |
+
 ## 7. 切换与回滚（D103：开发完验证即切，不设多日影子）
+
+> 用户 2026-12-15 澄清：**只有 crypto_lob 做双跑**；Track C A 股**开发完成即切换**，不设双跑/多日影子；
+> 保留旧线约 1 周回滚。下表对齐在切换当日一次性完成（不新增并行双跑阶段）。
 
 1. **开发验证（M5–M7 测试）**：帧字节锁死（信封/CRC/字段号/定点）；SHM 环 seqlock/覆盖/Gap/epoch；
    Python/Rust 读回一致；fetcher 注入假源 + tmp SHM + 测试 PG（或 fake）端到端：每 cycle 帧与 PG 行一一对应、
@@ -145,7 +157,8 @@
    - PG `ticks`/`klines` 按既有验收（行数/最新 ts/样本标的字段抽查）与旧逻辑一致；
      `factor_maker`/`console` 读 PG 正常；`quotes` 继续 upsert；
    - 收盘后 `archive_daily` 每日导出正常产出当日 canonical、`pg_retention` 次日无 `verify_failed`；
-   - 外部只看到 `stock_a_spider` 一个连续 A 股拉取点（`WB`/请求日志无新的拉取者）；WS 8080 不再有连接重试日志。
+     M7 五档录制当日 Parquet/manifest/sha/_SUCCESS 连续；
+   - 外部只看到 `stock_a_spider` 一个连续 A 股拉取点（除 §6 例外清单）；WS 8080 不再有连接重试日志。
 4. **保留旧线回滚（约 1 周）**：旧二进制 `stock_a_spider.backup-<日期>` 与旧配置保留；异常时停新进程 →
    换回旧二进制 → `./start.sh` → 验证 PG 继续写入（表结构未变）；旧配置若含 `[shm]`/新字段被旧二进制忽略需测试锁定；
    不需要改 `pg_retention`/`archive_daily` 的既有配置（canonical 口径不变）。
@@ -155,32 +168,39 @@
 
 | M | 内容 | 类型 | 依赖/产出 |
 |---|---|---|---|
-| **M4** | Track C 只读盘点 + 单源设计 + A 股统一帧扩展契约提案（本文档 + inventory + frame contract；待 main/quant-core/ops 签核） | docs | 不写代码/不部署；产出 3 份 docs + TODO-M4；签核后立 M5–M7 TODO |
-| **M5** | 统一帧编解码（quote/tick/bar，CRC32C/seq/定点）+ SHM ring writer/reader（布局对齐 qc-market-fwd，独立 `/dev/shm/trade-cn` 命名空间，symbol registry）+ Rust API + Python 客户端（`python/trade_cn_shm.py`）+ 单测/字节对拍 | code TDD | 依赖 M4 签核；不部署、不接网络；red→green |
-| **M6** | `stock_a_spider` 单 fetcher 发布统一帧到 SHM；同进程单写 PG 三表（schema 不变）+ 停 WS 推送；停内部 retention（7d 归 `market_data` guard）；配置热更新/回滚开关；端到端测试 | code TDD | 依赖 M5；不部署 |
-| **M7** | 7 天热库/每日导出收口（协调 market_data 恢复导出 cron、`quotes`/`1d` 口径）；可选不可再生 5 档录制（按签核）；`docs/a-online-switch.md` ops runbook；下游接入说明/示例；D103 切换/回滚由 ops 执行 | code+docs TDD（按需） | 依赖 M6；切主由 ops；旧线保留 ~1 周 |
+| **M4** | Track C 只读盘点 + 单源设计 + A 股统一帧扩展契约提案（**已签核**） | docs | 不写代码/不部署；3 份 docs + TODO-M4；M5–M7 TODO 已立 |
+| **M5** | 统一帧编解码（quote/tick/bar，CRC32C/seq/定点）+ SHM ring writer/reader（布局对齐 qc-market-fwd，独立 `/dev/shm/trade-cn` 命名空间，symbol registry + fallback id=0）+ Rust API + Python 客户端（`python/trade_cn_shm.py`）+ 单测/字节测试向量 | code TDD | 依赖 M4 签核；不部署、不接网络；red→green |
+| **M6** | `stock_a_spider` 单 fetcher 发布统一帧到 SHM；同进程单写 PG 三表（schema 不变）+ 停 WS 推送；停内部 retention（7d 归 `market_data` guard）；配置热更新/回滚开关；端到端测试 | code TDD | 依赖 M5；不部署；开发完即切（no 双跑） |
+| **M7** | 7 天热库/每日导出收口（对接 market_data 恢复导出 cron、`quotes`/`1d` 口径）；**不可再生 5 档每日录制（已批准）**；`docs/a-online-switch.md` ops runbook；下游读 PG 不变说明；D103 切换/回滚由 ops 执行 | code+docs TDD | 依赖 M5（读 SHM 客户端）；与 M6 影响文件尽量不重叠可并行；切主由 ops；旧线保留 ~1 周 |
 
 > 编号沿用 stock_a_spider 既有 M1–M3（均已提交验收）。跨仓 handoff：quant-core（kind 登记/字段号确认、
 > SHM/协议上游）；market_data（恢复 `archive_daily` 每日导出 cron、`quotes`/`1d` canonical 口径、`pg_retention`）；
 > infra/ops（只读复核、部署/切换/回滚、`/dev/shm`/磁盘/端口观察）；factor_maker/console/factor-research
-> （PG 表不变，M5 后有可选 SHM 客户端）；ex_monitor（重复拉取点例外/后续接入）。
+> （PG 表不变，SHM 新接口先供新消费者/测试）；ex_monitor（v1 例外，不动）。
 
-## 9. 签核清单（待 main / quant-core / ops / user）
+## 9. 签核结果与待办（2026-12-15 main 批准）
 
-1. **帧扩展**：kind=8 `bar` 新申请；kind=6 追加 15–18（`in_vol`/`out_vol`/`bids`/`asks`）、kind=7 追加 6 `serial`；
-   `market` 扩 3=SSE/4=SZSE；A 股 `symbol_id` 用 interned u16 + `trade-cn-symbols.json`（Track B 用 0 哨兵）；
-   canonical `SSE:<code>`/`SZSE:<code>`。quant-core 确认为唯一登记处并回复字段号（或指示改法）。
-2. **SHM 归属**：本轨 `/dev/shm/trade-cn/` 独立命名空间 + 自持 Rust/Python reader（布局逐字节对齐 market-shm）；
-   是否要求 quant-core 现在扩展 `qc-market-fwd` 支持 6/7/8（建议先自持，后续统一）。
-3. **每日导出/7d 收口**：确认 D71 下 `market_data` 仍是唯一离线生产者；请 main 转 market_data：
-   ① ops 复核 `archive_daily` 每日导出 cron 是否 12-12 后停摆并恢复（不带 `--clean`）；
-   ② 确认 `quotes` 是否建 canonical（或保持小表）与 PG `klines(1d)` 是否归档；
-   ③ 保持 `pg_retention` 7d guard 为唯一清理 owner（接收 stock_a_spider 停内部 retention）。
-4. **重复拉取点 `ex_monitor`**：建议保留其 Air 下单路径直连腾讯 ETF 报价为 v1 例外（非连续轮询、执行路径）；
-   或由 main 派 ex_monitor 任务接入 leaf SHM/现有隧道。请明确。
-5. **不可再生 5 档录制**：是否批准 M7 增加每日 Parquet 录制（quote 帧携带五档；估数十 MB/日；leaf 764G 空闲）；
-   不批准则只发帧不落盘。
-6. **下游切换**：M6/M7 保持 console/factor_maker/factor-research 读 PG 不变（零破坏），SHM 作为新消费面；
-   是否要指定某个消费者在 1 周回滚期内切 SHM（跨仓由 main 派单）。
-7. **ops 只读复核**（`a-online-inventory.md` §8）：线上 config/watchlist、12-10 后 crontab 变化、PG 行数/窗口、
-   `/dev/shm` 与磁盘、ex_monitor 配置。
+**main 签核决定（ap-mxohdd1w-ee90f5 已批准并 commit）**：
+
+1. **帧**：方向同意——quote 追加兼容字段 15–18、tick 追加 6 `serial`、新 kind=8 `bar`、`market` 3=SSE/4=SZSE、
+   canonical `SSE:`/`SZSE:`、payload.symbol==topic 校验、`symbol_id`=interned u16 + `trade-cn-symbols.json`；
+   **增加 fallback：映射表未命中时 `symbol_id=0` + canonical 字符串（避免新股/新 ETF 丢帧）**，已写入
+   `a-online-frame-contract.md` §1/§4/§6。已转 plan@quant-core 确认 kind=8/字段号/枚举；**quant-core 确认前先做 red 测试**。
+2. **SHM**：stock_a_spider 自持 `/dev/shm/trade-cn/` writer/reader；layout/版本/seqlock/覆盖/latest 必须与
+   quant-core `market-shm` 契约一致（共享文档 + 测试向量，不互引 Rust crate 依赖）；quant-core 复核确认。
+3. **archive_daily/导出**：main 已转 market_data——恢复 `archive_daily` 每日导出 cron（不带 `--clean`），
+   补定 `quotes` / `klines_1d` canonical 口径（`pg_retention` 当前 `no_dataset`），fail-closed 保行；
+   ops 只读复核当前 cron。本仓按此对接，**不自行改 cron**。
+4. **ex_monitor Air 直连腾讯**：**v1 例外**，保留现路径不接入（跨主机执行路径；后续 broker 优化再评估）；
+   已写入 §6 例外清单；不动 ex_monitor。
+5. **M7 录制 5 档盘口**：**批准**（不可再生能录就录）；parquet/压缩 + manifest/sha/`_SUCCESS`/日导出，
+   估体积后配保留/清理；PG 7 天 + 日导 Parquet 口径对齐。
+6. **下游**：M6/M7 保持 console/factor_maker/factor-research 读 PG 不变，不强切 SHM；SHM 新接口先供新消费者/测试，
+   切换按 D103。
+7. **ops 只读复核清单**：main 已转 ops；结果回来再调（`a-online-inventory.md` §8）。
+8. **用户澄清（2026-12-15）**：只有 `crypto_lob` 做双跑；Track C 开发完成即切换，不做双跑/多日影子；
+   保留旧线约 1 周回滚（已写入 §7）。
+9. 约束：不部署/不碰 broker/THS/真钱/EC；M5–M7 可尽量并行 lane（注意影响文件冲突）。
+
+**仍待外部确认（不阻塞按契约先写 red 测试）**：quant-core 对 kind=8/扩展字段/`symbol_id`/SHM 的复核；
+ops 只读复核结果；market_data 恢复导出 cron 与 `quotes`/`1d` 口径结果。

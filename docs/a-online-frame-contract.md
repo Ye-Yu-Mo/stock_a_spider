@@ -23,7 +23,7 @@
 | 9 | 8 | `seq` | 按 `(kind, canonical symbol)` 单调递增，从 1 开始（同一 writer epoch 内） |
 | 17 | 8 | `ts_exchange_ms` | 交易所/源时间 epoch ms（quote/tick=源行情时间；bar=bar 起点） |
 | 25 | 8 | `ts_recv_ms` | leaf 接收/组帧时间 epoch ms（新鲜度/延迟） |
-| 33 | 2 | `symbol_id` | **A 股 interned u16**（1..N，由 `trade-cn-symbols.json` 维护；见 §4） |
+| 33 | 2 | `symbol_id` | **A 股 interned u16**（1..N，由 `trade-cn-symbols.json` 维护；见 §4）；**映射表未命中时 fallback = 0 + payload.symbol canonical 字符串（不丢帧，见 §4）** |
 | 35 | 4 | `payload_len` | payload 字节数；≤ 1 MiB（沿用 qc-dist `MAX_PAYLOAD_LEN`） |
 | 39 | 4 | `crc32c` | CRC32C over `header[0..39] + payload` |
 | 43 | N | `payload` | protobuf（prost 手写/生成；字段号见 §2/§3） |
@@ -33,14 +33,26 @@
   （如 `560010`）超出 u16 范围，故提案 **interned u16**（由 writer 的符号表分配并持久化，append-only 不复用），
   同时 **payload 字段 1 `symbol` 仍为 canonical 字符串**（`SSE:560010` / `SZSE:000001`），
   不依赖 symbol_id 也能还原。请 quant-core 确认此差异（或统一改按 payload symbol 键控 SHM）。
+  **fallback（main 签核 2026-12-15）**：符号表映射未命中时（新股/新 ETF/表尚未更新），**不得丢帧**：
+  `symbol_id=0`，payload `symbol` 必须填 canonical 字符串；消费者在 `symbol_id=0` 时必须按 payload symbol
+  键控 latest/seq（不能把不同标的的 0 混在一起），并计数 `symbol_id_fallback_total` 供告警。
+  writer 正常启动/热更新 watchlist 时把新标的 append 到符号表；fallback 只作防丢帧兜底。
 - 校验顺序/坏帧处理沿用 qc-dist：magic → version → kind → schema_version → payload_len → crc32c → protobuf；
   任一失败**丢弃 + 分类计数**（bad_magic/bad_version/bad_kind/bad_schema/bad_len/bad_crc/bad_payload），不 panic、不断流。
+- **symbol 一致性校验（main 签核 2026-12-15）**：
+  - 传输/逻辑 topic 为 `<kind>/<canonical symbol>`；解码时校验 `payload.symbol == topic 后缀`，
+    不一致按 `bad_symbol` 丢弃 + 计数（不静默接受错配）；
+  - SHM 无 topic 字符串：按 `symbol_id` 匹配 `trade-cn-symbols.json` 的 canonical 名称（id≠0 时
+    `payload.symbol` 必须等于表项；不符记 `bad_symbol` 丢弃）；`symbol_id=0` fallback 时以
+    `payload.symbol` 为准，须符合 canonical 格式（`SSE:`/`SZSE:`+6 位码），否则丢弃。
+  - canonical symbol 格式：`SSE:<6位码>`（5/6 开头）或 `SZSE:<6位码>`；未来 BSE 另加前缀。
 - 报价/数量口径（A 股源 → 帧）：
   - 价格 `*_e8 = round(price_f64 * 1e8)`（读码源值 3 位小数内；测试以 fixtures 锁定）；
   - 量一律 **股**（腾讯/新浪原始字段 ×100 后）；
   - 金额一律 **元×1e8**；腾讯字段 57（万元×10000→元整数）×1e8。单只标的日成交额远低于 int64 上限（~9.2e10 元）。
-  - 缺失值不用 0 伪造；按 flags 标注（`flags` 沿用 Track B bit0 `last_missing`、bit1 `bid_ask_fallback_mid`、
-    bit2 `exchange_ts_missing`；A 股无盘口源如东财时 bids/asks 为空且置 bit1 或按既有规则处理）。
+  - 缺失值不用 0 伪造；按 flags 标注（`Quote.flags` 是 **payload 级**字段，与 43B 信封 flags 命名空间独立；
+    Track B bit0 `last_missing`、bit1 `bid_ask_fallback_mid`、bit2 `exchange_ts_missing`；A 股无盘口源如东财时
+    bids/asks 为空并按既有规则处理）。**契约：`in_vol + out_vol == total_vol`**（同源；测试用 fixtures 锁定）。
 
 ## 2. `Quote`（kind=6, schema_version=1）
 
@@ -110,6 +122,8 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
 
 - bar 帧也是 **latest+delta**：每 cycle 每标的每周期一个更新帧（进行中 `finalized=false`，同 seq 流递增）；
   边界/finalize 后发 `finalized=true` 的最终帧（同 `bar_start_ms` 覆盖语义，消费者按 seq 取最新/覆写）。
+  **quant-core 确认：`finalized=true` 后 producer 不得再发同 bar 帧**；producer 需记录已 finalized 的
+  `(symbol, period, bar_start_ms)` 集合（内存/seed）以避免 close/restart 后重发。
 - 频率估算（169 标的、1s）：quote 169 帧/s、tick 169 帧/s、bar 约 169×3=507 帧/s（进行中更新）；
   ~1000 帧/s × ~100–250B ≈ 100–250 KB/s；SHM ring 默认 4096 槽（每 kind）约留 8–24s 窗口，可配置。
 - 如果 quant-core 更希望复用现有 kind=3 `bar1m` 的 Kline payload（字段 1–8）而不是新 kind=8，
@@ -117,13 +131,16 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
 
 ## 4. 本地 SHM 分发契约（A 股，leaf 本机）
 
-- **布局**：逐字节等价 `quant-core/docs/market-shm.md` §1–§3：
-  - 64B 文件头：`magic=QMSM(0x514D534D)`、`version=1`、`kind`（6/7/8）、`header_len=64`、
-    `slot_count`（2 的幂）、`slot_size`、`epoch`、`write_count`、`dropped`、`symbols_sha`、`reserved`；
-  - 槽（`16 + slot_size` 字节）：`seqlock u64`（偶稳定/奇写入中）、`len u32`、`crc32c u32`（槽内 len+frame bytes）、
-    `frame`（完整 qc-dist 43B 信封 + payload）；
+- **布局**：逐字节等价 `quant-core/docs/market-shm.md` §1–§3（quant-core 2026-12-15 确认 v1）：
+  - 64B 文件头（大端）：`magic=QMSM(0x514D534D)`、`version=1`、`kind`（6=quote/7=tick/8=bar）、`header_len=64`、
+    `slot_count`（2 的幂，默认 4096）、`slot_size`（默认 2048）、`epoch`、`write_count`、`dropped`、
+    `symbols_sha`（**符号表文件 bytes 的 SHA-256 前 8 字节，大端 u64**）、`reserved` 16B = 0；
+  - 槽偏移 `64 + index * (16 + slot_size)`；槽头 16B：`seqlock u64`（偶稳定/奇写入中）、`len u32`（0=空槽）、
+    `crc32c u32`（**CRC32C(Castagnoli) 仅覆盖 `frame[0..len]`，不含 len**）、`frame`（完整 qc-dist 43B 信封 + payload）；
+    槽数据区未用字节 0。
   - 写入：`seqlock+=1` → 写 len/crc/frame → `seqlock+=1`；读取校验 seqlock/crc/len；**单写多读、写者不阻塞**；
-    慢读者通过 `write_count - last_seen > slot_count` 判覆盖（Overwritten/Gap），不补 0。
+    慢读者通过 `write_count - last_seen > slot_count` 判覆盖（Overwritten/Gaps，多段，不补 0）；
+    `len > slot_size` 的帧 writer 丢弃并 `dropped+=1`；更高 `version` reader 拒绝。
   - 实现方式沿用 qc-market-fwd：`std::fs::FileExt` `pread/pwrite`（不引 unsafe/mmap；Python 用 mmap 只读）。
 - **命名空间（独立目录避免与 leaf 上 qc-market-fwd 冲突）**：
   - 根：`/dev/shm/trade-cn`（目录 0700，文件 0600；可配置/测试注入 tmpdir；macOS 测试回退 tmp）；
@@ -134,14 +151,22 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
 - **symbol registry**：由 fetcher 启动时合并 `watchlist` + 既有 `trade-cn-symbols.json`：
   已有 id 不变；新代码追加 `max(id)+1`（≤65535，溢出拒绝启动）；移除标的不复用 id；canonical 格式
   `SSE:<code>`（6/5 开头等） / `SZSE:<code>`；启动校验重名/重复 id/空名 → 拒绝启动；符号表变更原子落盘并更新 header symbols_sha。
-- **epoch / seq**：fetcher 每次启动 `epoch = 旧+1`（保留槽内容/几何；重写 header），每 `(kind,symbol_id)` 的 `seq`
-  在 epoch 内从 1 单调递增；reader 见 epoch 变化清空 last_seq 重新同步（同 qc-market-fwd §4）；
+  **fallback**：运行期遇到表外新标的（watchlist 热更新/临时纳入）不丢帧：`symbol_id=0` + payload.symbol；
+  读取端对 id=0 帧按 payload.symbol 建独立 latest/seq（不与已分配 id 混用），并暴露 `fallback` 计数；
+  writers 重启时把新标的补进符号表（append）。
+- **epoch / seq**：fetcher 每次启动 `epoch = 旧+1`（保留槽内容/几何；原地写 epoch 8 字节），
+  **seq/gap 键（quant-core 确认 `StreamKey`）**：interned 命中时 `(kind, symbol_id)`；fallback `symbol_id=0` 时
+  `(kind, canonical topic 字符串)`（`StreamKey::Topic`，不再把所有 0 混桶）；`seq` 在 epoch 内从 1 单调递增
+  （`symbol_id` 由符号表分配，0 是哨兵不分配）；
+  reader 见 epoch 变化清空 last_seq 重新同步（同 qc-market-fwd §4）；
   Gap 分类：`seq = last+1` normal；`>last+1` Gap；`<=last` 忽略/dup；每次返回 `lost` 列表不补 0。
 - **客户端交付**：
   - Rust：`stock_a_spider::frame`（编码/解码/CRC/seq）+ `stock_a_spider::shm`（`ShmReader::latest/read_since`、
     `ShmWriter`）；`src/lib.rs` 导出。
   - Python：`python/trade_cn_shm.py`（仅 stdlib：mmap/struct/crc32c/最小 protobuf varint 解码；`latest(symbol_id)`、
-    `read_since(seq,symbol_id)`、CLI `--selftest/--dump/--tail`）；供 console/factor_maker/factor-research 过渡消费。
+    `latest_by_symbol(canonical)`、`read_since(seq, symbol_id)`、CLI `--selftest/--dump/--tail`）；供 console/factor_maker/factor-research 过渡消费。
+  - 共享测试向量：`tests/fixtures/` 放与 `quant-core/docs/market-shm.md` 一致的布局/编码测试向量（固定字节），
+    stock_a_spider 自测 + quant-core 复核；**不互引 Rust crate 依赖**。
   - 读取端检查 magic/version/kind/schema/len/crc 不符 → 报错（不静默读错）；慢消费覆盖 → Gap。
 - **消费者使用建议**：低延迟看最新/增量（factor_maker 选取、console 实时价、未来 quant-core 策略）读 SHM；
   PG 7 天热库继续服务历史窗口查询/控制台图表/研究脚本，避免一次性断读路径。
@@ -158,18 +183,23 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
 - 停旧路径：M6 起移除 WS `push` 空转（`ws://127.0.0.1:8080/ws`）与 spider 内部 retention（30d/365d）；
   旧二进制保留可回滚。
 
-## 6. 待 quant-core / main 确认清单（实现前）
+## 6. 签核状态与待确认项
 
-1. **kind=8 `bar` 编号**是否可用（或指定其他编号；若要求复用 kind=3 `bar1m`，请给字段口径）。
-2. **kind=6 追加字段 15–18**（`in_vol`/`out_vol`/`bids`/`asks`）、**kind=7 追加字段 6 `serial`**、
-   `market` 枚举 3=SSE/4=SZSE 是否接受；Track B 字段 1–14 / 1–5 不动。
-3. **symbol 约定**：A 股 canonical `SSE:560010`/`SZSE:000001`；`symbol_id` 用 **interned u16 + 符号表**
-   （Track B 用 0 哨兵）；SHM `trade-cn-symbols.json` 独立文件。
-4. **Kind/Schema 登记**：quant-core `qc-dist` 作为唯一登记处记录 kind=8 及扩展字段；在等待 upstream 时
-   stock_a_spider 按 qc-dist Phase1 模式本地 prost 镜像（字段号/字节与本文一致，并加字节级对拍），
-   还是等 quant-core 先出共享类型/发布后再实现（影响 M5 排期）。
-5. **SHM 命名空间/reader**：是否只在 stock_a_spider 自持（`/dev/shm/trade-cn` + `trade-cn-*.shm` + Python 模块），
-   以后再由 quant-core `qc-market-fwd` 统一 reader；或现在就要求 quant-core 扩展 `DATA_KINDS` 读 6/7/8。
-6. **`bar` 边界/字段**：`period` 用 `market_protocol.Period` 枚举值（1=1m/2=5m/6=1d）；
-   `bar_start_ms`=PG `klines.ts`；`finalized` 帧在边界/收盘发出；`prev_close_e8`/`trades` 预留 0。
-7. **flags** 是否需要 A 股专用位（如 `no_book`）；当前沿用 Track B bit0–2。
+**已签核（main 2026-12-15；quant-core 2026-12-15 确认并写入 `qc-dist-phase2.md`/`market-shm.md`）**：
+- 方向同意：quote 追加兼容字段 15–18、tick 追加 6 `serial`、新 kind=8 `bar`、`market` 1=TWSE/2=TPEX/3=SSE/4=SZSE/5=BSE 预留、
+  canonical `SSE:`/`SZSE:`、payload.symbol==topic 校验、symbol_id=interned u16 + `trade-cn-symbols.json`（append-only 不复用、
+  溢出拒绝启动）；**fallback：映射表未命中时 `symbol_id=0` + canonical 字符串（payload.symbol 必填且为权威、与 topic 一致），
+  不丢帧**（已写入 §1/§4）。
+- quant-core 确认 kind=8 `Bar` 1–13 字段号与类型（不复用 kind=3 bar1m；同 bar_start 可多次 `finalized=false`，
+  `finalized=true` 后不得再发）；Quote 15–18/Level、Tick 6、market 3–5 均为 schema=1 兼容追加；
+  `in_vol+out_vol=total_vol` 契约。
+- SHM：stock_a_spider 自持 `/dev/shm/trade-cn/` writer/reader；布局 version=1 与 `quant-core/docs/market-shm.md` §1–§3
+  逐字节一致（crc32c 仅覆盖 frame[0..len]；reserved 16B=0；symbols_sha=符号表文件 SHA256 前 8 字节 BE；epoch 重启+1；
+  覆盖判 Overwritten/Gaps 不补 0；更高 version 拒绝）；共享文档 + 测试向量，不互引 Rust crate 依赖；quant-core 复核确认；
+  quant-core gateway 只管 `/dev/shm/qc-market-*`，不读 `trade-cn`；未配置 kind 忽略+计数。
+
+**仍待确认（不阻塞 M5/M6/M7 red→green；按本契约与 quant-core 确认版实现）**：
+1. 共享测试向量文件位置/格式（拟 `tests/fixtures/trade_cn_frame_vectors.json` + SHM 布局向量；与 quant-core 各自引用同一文档）。
+2. SHM 独立命名空间 `/dev/shm/trade-cn/` 与 `trade-cn-*.shm` 文件名的最终复核（quant-core 已确认 self-held，命名按本提案）。
+3. `bar` 字段口径（period 用 market_protocol.Period：1=1m/2=5m/6=1d；`bar_start_ms`=PG `klines.ts`；`finalized` 帧时机）。
+4. flags 是否需 A 股专用位（如 `no_book`）；当前沿用 Track B payload flags bit0–2。

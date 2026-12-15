@@ -370,9 +370,11 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 5. **线上 webserver 未运行**（`ws://127.0.0.1:8080` 一直 Connection refused）：不影响落库，
    但推送链路处于空转。是否要恢复/下线推送配置，请 main 确认范围。
 6. **`spider.log` 无轮转（124 MB）**：由 ops 加 logrotate 或改用 journald，不在 M1。
-7. **Track C 签核项（2026-12-15）**：帧扩展 kind=8/15–18/serial、A 股 symbol_id interned、`/dev/shm/trade-cn` 自持
-   SHM reader、`market_data` 恢复 `archive_daily` 每日导出（12-12 起可能停摆）/`quotes`/`1d` canonical 口径、
-   `ex_monitor` 直连腾讯例外或跨主机接入、5 档盘口每日录制、下游是否切 SHM——详见 `docs/a-online-track-c.md` §9。
+7. **Track C 签核项（2026-12-15）**：M4 已批准并 commit；main 签核 + quant-core 确认已落 `docs/a-online-track-c.md` §9 /
+   `docs/a-online-frame-contract.md` §6（kind=8 bar、quote/tick 兼容追加、symbol_id interned+fallback=0、自持
+   `/dev/shm/trade-cn`、market_data 恢复导出/口径、ex_monitor v1 例外、批准 M7 5 档录制、下游读 PG 不变、ops 只读复核）。
+   M5–M7 TODO 已立：M5（帧+SHM 库）→ 合并后 M6（fetcher/单写 PG/停旧路径）与 M7（5 档录制/runbook）并行 lane；
+   用户澄清仅 crypto_lob 双跑，Track C 开发完即切、旧线保留约 1 周回滚。
 
 ---
 
