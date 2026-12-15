@@ -52,6 +52,23 @@
 ## 2. S2 — 次一交易时段 live 验收（2026-12-16 01:30–07:00 UTC，ops 只读观察）
 
 > **触发**：S1 全绿后等待首个交易时段；期间不重启/不改配置。任一硬门失败 → 立即按 rollback（`new` 模式）回旧线并保留现场。
+>
+> **建议阈值（会话内 01:45 UTC 起两次采样，间隔 ≥60s；均为只读）**：
+> - SHM：`quote`/`tick` 的 `write_count` 每次 60s 增量 >0 且无 >10s 停滞（预期 ~200 标的×~1 轮/s ≈ 10k+/60s）；
+>   `bar` 增量 >0（active 更新；`finalized` 只在边界/收盘增加）；`dropped=0`；`epoch` 稳定；
+>   `latest` 的 `ts_recv_ms` 落后当前 ≤10s（交易时段内）；`selftest ok`。
+> - seq/gap：每 `(kind, StreamKey)` 的 `seq` 连续 `next == last+1`；无意外 gap（允许仅由 ring 覆盖产生的
+>   `Overwritten` 记录，不算写者错误）；`fallback_symbols` 日志计数应为 0（>0 记录并查符号表，不静默）。
+> - PG：`ticks`/`klines`/`quotes` 的 `max(ts)` 进入当日且落后当前 ≤10s；60s 行数增量 >0（最低每标的 1 行；
+>   参考 ~10k+/60s）；抽样标的 `price/volume/amount/OHLC` 与旧线同源语义一致；`ticks.serial` 连续；`db_failed=0`。
+> - 下游：console `/api/v1/meta` = 200 且盘中价接口正常；factor_maker 盘中/日志无 psql/klines 报错；factor-research 只读 1m 正常。
+> - recorder：交易开始后当日目录出现 part+manifest+cursor；manifest `total_rows`/rows/sha 与文件一致；
+>   60s 内 `total_rows` 增长 >0；journal 无 error/traceback；SHM stat sha 不变；收盘后 `--finalize-date` 写
+>   `_SUCCESS`（manifest sha/rows 一致）且重复 finalize 幂等。
+> - 看门狗：`spider_watch.sh` 状态 `failures=0`、无告警；`watchdog.log` 正常。
+> - **立即回滚触发门**：交易时段内 SHM `quote`/`tick` `write_count` 60s 不增或 `latest` age >30s；
+>   PG 行数/max(ts) 停滞而 SHM 前进；日志出现 `ERROR/panic/PoolTimedOut`；recorder 持续 error；
+>   console/factor_maker 读 PG 报错；任何数据口径/单位异常。
 
 - [ ] **SHM 帧（交易时段内两次采样 ≥60s）**：
       `trade-cn-quote.shm`/`tick.shm`/`bar.shm` `write_count` 递增；`epoch` 不变（除非重启）；`dropped=0`；
@@ -105,11 +122,30 @@
 
 ### S1 验收记录
 
-- （待 ops v4 回传 `OPS.jsonl` 后填写：op id / exit / binary sha / pid / selftest 输出 / symbols / recorder status / watchdog / backup / 结论）
+**结论：通过（PASS，静态/非交易冒烟）；动态 S2 待 2026-12-16 01:30–07:00 UTC。**
+
+- 证据：`op-mxormuq4-3a0bf1`（v4 激活）exit=0、`ACTIVATION_OK backup_ts=20261215T135953Z`；完整日志
+  `.workflow/runtime/ops/op-mxormuq4-3a0bf1-1797343204234.log`；OPS 摘要见 `infra/docs/evidence/OPS.jsonl`。
+- 身份/版本：旧 pid 2248655 / sha `131eed5b` → 新 pid 2265557 / `/proc/pid/exe` 与盘上 sha `93f9e221…`；
+  `new_start_ok=1 waited_s=6`；`startup_markers=5/5`；`new_log_ok lines=8`；`single_spider_pid=1`；无 BAD_NEW_LOG。
+- 前置处理：v3 保留 SHM 已归档 `SHM_ARCHIVED path=/home/jas/data/backups/m6-shm-trade-cn-20261215T135953Z files=5`；
+  `shm_removed=yes`；v3/v4 备份 `stock_a_spider.backup-20261215T135241Z` 与 `…135953Z`、`config.toml.backup-…` 校验 OK 并保留。
+- SHM：`/dev/shm/trade-cn` 0700、3 `.shm` + symbols 0600；`selftest_ok symbols=200 kinds=['bar','quote','tick']`；
+  启动时 `bar` write_count=200（seed/待机 1d active 帧，seq=1/标的），`quote`/`tick` write_count=0（非交易正常），dropped=0。
+- 看门狗/锁继承：`watchdog_healthy state=failures=0 alerted=0`；`start.sh 8>&-`（脚本锁定+8>&-）+ flock 验证通过；无锁遗留。
+- M7 recorder：user unit `trade-cn-book-recorder.service` active（`recorder_unit=active`，pid 2265870）；
+  `recorder_status_ok`：`{"dates":[],"out_root":"/home/jas/data/online/trade_cn/book","retention_days":30,...}`
+  （非交易无日期，正常）；recorder journal 无 error；SHM stat sha 启动前后一致；`recorder_healthy`。
+- 端口/PG：`ss -ltnp` 仅 127.0.0.1:8501 与 5432，无 8080、无新增 A 股监听；read-only 基线（main/ops 回报）
+  `ticks=4,706,455`、`quotes=200`、`klines=674,470`（S2 对比基线）；PG 连接正常，无旧进程。
+- 回滚：v3 known 模式已实测成功；v4 成功无需回滚；新备份 + 旧备份均在，`new` 模式回滚脚本可用（S2 前保留）。
+- 备注：`finalized=200 待机` 对应启动 seed 的 200 条 bar 帧；S2 需确认交易时段 quote/tick/bar active 持续更新，
+  以及收盘 `finalized=true` 仅发一次（不重发）。
 
 ### S2 验收记录
 
-- （待 12-16 交易时段后填写）
+- （待 2026-12-16 交易时段后填写：两次采样 SHM header/dump、seq/gap、PG 行数/字段抽样、下游 200/日志、
+  recorder part/manifest/cursor + duckdb 读回 + 收盘 `_SUCCESS`、archive_daily/pg_retention、资源/体积；异常/回滚情况）
 
 ### 回滚确认
 

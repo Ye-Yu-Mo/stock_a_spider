@@ -104,3 +104,12 @@ evidence_run(command="git diff --stat && git status --short")
   - 依据: git log --oneline -6 && ls -l docs/a-online-inventory.md docs/a-online-track-c.md docs/a-online-frame-contract.md && grep -n "M4" PLAN.md | head (exit 0)
   - 说明: plan 验收 M4 docs-only closure：三份盘点/设计/契约文档已提交并签核（01e22f0/9b806ac/7d4f8c7/e1e9e25），main+quant-core 确认，证据 E1 scope_check PASS；已补 TODO-M4 §6 closure 记录。M5–M7 已实现合并。 注意：最新证据之后工作区又发生了变化，建议重新跑 evidence_run。
 
+## 6. docs-only closure 记录（plan 补写，2026-12-15）
+
+- M4 为 docs/签核里程碑（`tdd: false`）：交付 `docs/a-online-inventory.md`、`docs/a-online-track-c.md`、
+  `docs/a-online-frame-contract.md`（提交 01e22f0 / 9b806ac / 7d4f8c7 / e1e9e25）；main 签核 + quant-core 确认
+  已回写 `a-online-track-c.md` §9/§11、`a-online-frame-contract.md` §6。
+- 验收：plan accepted（受验 SHA 7d4f8c7a；证据 `docs/evidence/M4.jsonl` E1/E2）；提交 1b065a6c / 合并 04e14a0b；
+  M4 lane 已释放；0 个源码改动、未部署/未 ssh。
+- 后续运行态验收与切流清单不在 M4：见 `docs/a-online-activation.md`（S1–S3、OP-V4/S1/S2/S3）。
+
