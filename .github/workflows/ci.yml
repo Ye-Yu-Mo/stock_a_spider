@@ -38,6 +38,9 @@ jobs:
       - name: Rust tests
         run: cargo test --locked --all-targets
 
+      - name: Python SHM client tests
+        run: python3 -m unittest discover -s tests/python -p 'test_*.py' -v
+
       - name: Watchdog shell tests
         run: bash deploy/test_watchdog.sh
 

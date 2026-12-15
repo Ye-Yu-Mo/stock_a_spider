@@ -8,10 +8,13 @@
 
 pub mod config;
 pub mod db;
+pub mod frame;
 pub mod kline;
 pub mod metrics;
 pub mod pipeline;
 pub mod push;
 pub mod scheduler;
+pub mod shm;
 pub mod source;
 pub mod symbol;
+pub mod symbol_table;

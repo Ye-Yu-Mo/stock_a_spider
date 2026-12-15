@@ -1,6 +1,6 @@
 [package]
 name = "stock_a_spider"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.85"
 description = "A 股实时行情 spider：腾讯主源 + 新浪/东财 failover，落库 psql + market_protocol 推送"
@@ -11,7 +11,9 @@ keywords = ["trading", "market-data", "spider", "a-share", "realtime"]
 categories = ["finance"]
 
 [dependencies]
+crc32c = "0.6"
 market_protocol = "0.3"
+sha2 = "0.10"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 encoding_rs = "0.8"
