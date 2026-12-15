@@ -1,8 +1,9 @@
-# stock_a_spider M3 配置样例。
+# stock_a_spider 配置样例（v0.7.0，M6 起）。
 # 复制为 config.toml 后按需修改；环境变量可覆盖
-# SPIDER_PSQL_DSN / SPIDER_WS_URL / SPIDER_POLL_INTERVAL_SECS /
-# SPIDER_SOURCE_TIMEOUT_MS / SPIDER_CYCLE_TIMEOUT_MS /
-# SPIDER_PUSH_QUEUE_CAPACITY / SPIDER_PUSH_METRICS_BIND。
+# SPIDER_PSQL_DSN / SPIDER_POLL_INTERVAL_SECS / SPIDER_SOURCE_TIMEOUT_MS /
+# SPIDER_CYCLE_TIMEOUT_MS / SPIDER_SHM_ENABLED / SPIDER_SHM_ROOT /
+# SPIDER_SHM_SLOT_COUNT / SPIDER_SHM_SLOT_SIZE。
+# 旧 [push] 配置节 / SPIDER_WS_URL 等已移除并被忽略：旧配置文件仍可直接加载。
 
 watchlist = [
   { market = "A", code = "560010" },
@@ -23,18 +24,24 @@ periods = ["1m", "5m", "1d"]
 # A 股节假日（东八区日期），M4 可替换为真实交易日历。
 holidays = []
 
+# 内部 retention 默认停用：PG 7 天热库清理唯一归 market_data pg_retention。
+# 仅在临时回滚/测试时设为 true 才保留旧行为；keep_*_days 随之保留（已弃用）。
+legacy_retention_enabled = false
 keep_ticks_days = 30
 keep_klines_days = 365
 
 [psql]
 dsn = "postgres://postgres:postgres@localhost:5432/stock_a_spider"
 
-[push]
-ws_url = "ws://127.0.0.1:8080/ws"
-queue_capacity = 1024
-# 可选：启用 Prometheus-compatible /metrics；建议仅绑定 loopback。
-metrics_bind = "127.0.0.1:9090"
-reconnect_backoff = { initial_secs = 1, max_secs = 60, factor = 2.0 }
+[shm]
+# 统一帧发布到本地 SHM（/dev/shm/trade-cn/trade-cn-{quote,tick,bar}.shm）。
+# enabled = false 为软件级回滚开关：跳过 SHM 发布但保留 PG 单写。
+enabled = true
+# root 缺省按平台解析（Linux /dev/shm/trade-cn，macOS $TMPDIR/trade-cn）；
+# 结构性参数（root/slot_count/slot_size）变更需重启。
+# root = "/dev/shm/trade-cn"
+slot_count = 4096
+slot_size = 2048
 
 [trading_hours]
 morning_open = "09:30:00"

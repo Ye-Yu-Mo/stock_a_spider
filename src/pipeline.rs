@@ -1,12 +1,17 @@
-//! 主数据管道：拉取 → 落库（ticks/quotes）→ kline 聚合落库 → 推送。
+//! 主数据管道：拉取 → 统一帧发布到 SHM → 落库（ticks/quotes/klines）+ kline 聚合。
 //!
-//! 顺序保证：先落库成功再推送；推送失败只记日志/计数，不阻塞下一 cycle。
-//! 同一 `ts` 内消息全序：Quote → Tick → Kline → QuoteSnapshot。
+//! M6 顺序保证（`docs/a-online-frame-contract.md` §5）：
+//! - 正常标的：算 candidate aggregator/tick/klines → **先发布 SHM 帧** → 提交内存状态
+//!   （serial/volume/aggregator 前进，避免 PG 失败后重复序号）→ 写 PG 事务；
+//! - PG 失败记 `db_failed` 并继续其它标的/下一 cycle，不丢弃已发布帧、不补造缺行；
+//! - source 失败整轮返回 Err（无帧无 PG）；stale 标的不发帧不写 PG（`stale++`）；
+//! - `finalized=true` 的 bar 只发一次（发布器内存集合追踪），`finalize_day` 失败重试只补 PG。
 
-use crate::config::ConfigError;
-use crate::db::Db;
+use crate::config::{Config, ConfigError};
+use crate::db::{Db, RetentionStats};
+use crate::frame::Kind;
 use crate::kline::{KlineAggregator, cn_day_start};
-use crate::push::PushClient;
+use crate::publisher::{PublishResult, Publisher};
 use crate::source::{FallbackChain, QuoteData, SourceError};
 use market_protocol::v1::{Period, Symbol, Tick};
 use std::collections::HashMap;
@@ -30,10 +35,16 @@ pub struct CycleStats {
     pub snapshots: usize,
     /// 本轮因 quote 日期不是当日（东八区自然日）而跳过的标的数。
     pub stale: usize,
-    /// 兼容字段：本轮每个有行情标的的相关消息都成功进入 WS 内存队列；不代表 socket 写入或对端 ACK。
-    pub pushed: usize,
-    /// 兼容字段：本轮每个有行情标的至少有一条相关消息未能进入 WS 内存队列。
-    pub push_failed: usize,
+    /// 本轮成功写入 SHM 的 Quote/Tick/Bar 帧数。
+    pub frames_quote: usize,
+    pub frames_tick: usize,
+    pub frames_bar: usize,
+    /// 本轮 SHM 写入/编码失败或超长丢弃数（fail-open）。
+    pub shm_errors: usize,
+    /// 本轮 PG 事务失败数（fail-open，不阻塞帧与下一 cycle）。
+    pub db_failed: usize,
+    /// 本轮走 `symbol_id=0` fallback 的帧数。
+    pub fallback_symbols: usize,
 }
 
 /// 每标的每日 serial 计数器。重启时从 `ticks` 表 `max(serial)` 续接，不重置。
@@ -113,9 +124,12 @@ pub struct Pipeline {
     symbols: Vec<Symbol>,
     periods: Vec<Period>,
     aggregator: KlineAggregator,
-    push: PushClient,
+    publisher: Publisher,
     serials: SerialCounter,
     volumes: VolumeTracker,
+    legacy_retention_enabled: bool,
+    keep_ticks_days: u32,
+    keep_klines_days: u32,
 }
 
 impl Pipeline {
@@ -123,22 +137,38 @@ impl Pipeline {
     pub fn new(
         chain: Arc<FallbackChain>,
         db: Db,
-        config: crate::config::Config,
-        push: PushClient,
+        config: Config,
+        publisher: Publisher,
     ) -> Result<Self, ConfigError> {
         let symbols = config.to_symbols()?;
         let periods = config.to_periods()?;
         let aggregator = KlineAggregator::new(periods.clone());
+        let legacy_retention_enabled = config.legacy_retention_enabled;
+        let keep_ticks_days = config.keep_ticks_days;
+        let keep_klines_days = config.keep_klines_days;
         Ok(Self {
             chain,
             db,
             symbols,
             periods,
             aggregator,
-            push,
+            publisher,
             serials: SerialCounter::default(),
             volumes: VolumeTracker::default(),
+            legacy_retention_enabled,
+            keep_ticks_days,
+            keep_klines_days,
         })
+    }
+
+    /// 应用热更新后的安全运行参数（`shm.enabled`、`legacy_retention_enabled`、`keep_*_days`）。
+    pub fn apply_runtime_config(&mut self, config: &Config) {
+        self.legacy_retention_enabled = config.legacy_retention_enabled;
+        self.keep_ticks_days = config.keep_ticks_days;
+        self.keep_klines_days = config.keep_klines_days;
+        if let Err(err) = self.publisher.set_enabled(config.shm.enabled) {
+            tracing::warn!(error = %err, "热更新 shm.enabled 失败，保留旧状态");
+        }
     }
 
     /// 启动恢复：upsert watchlist、恢复 serial 与累计量基线、seed 当前 kline bar。
@@ -173,10 +203,15 @@ impl Pipeline {
         Ok(())
     }
 
-    /// 收盘落库：finalize 指定交易日的所有未收 bar，并把最终值写入 `klines`。
+    /// 收盘落库：先发布 finalized bar 帧（只一次），再把最终值写入 `klines`。
+    /// PG 失败可重试；重试只补 PG，不重发 `finalized=true` 帧。
     pub async fn finalize_day(&mut self, day_start: i64) -> Result<usize, PipelineError> {
         let mut candidate = self.aggregator.clone();
         let finalized = candidate.finalize_day_with_symbols(day_start);
+        let ts_recv_ms = chrono::Utc::now().timestamp_millis();
+        for (symbol, kline) in &finalized {
+            self.publisher.publish_bar(symbol, kline, true, ts_recv_ms);
+        }
         for (symbol, kline) in &finalized {
             self.db.upsert_kline(symbol, kline).await?;
         }
@@ -184,7 +219,24 @@ impl Pipeline {
         Ok(finalized.len())
     }
 
-    /// 执行一轮完整 cycle。`now_ms` 用于判断来源行情是否为当日（东八区自然日）。
+    /// 内部 retention：默认停用（`legacy_retention_enabled=false` 时返回 `Ok(None)`）；
+    /// 启用时保留旧行为清理窗口外 ticks/klines。
+    pub async fn run_retention(
+        &self,
+        now_ms: i64,
+    ) -> Result<Option<RetentionStats>, PipelineError> {
+        if !self.legacy_retention_enabled {
+            return Ok(None);
+        }
+        let stats = self
+            .db
+            .retention(self.keep_ticks_days, self.keep_klines_days, now_ms)
+            .await?;
+        Ok(Some(stats))
+    }
+
+    /// 执行一轮完整 cycle。`now_ms` 用于判断来源行情是否为当日（东八区自然日），
+    /// 并作为本轮 SHM 帧的 `ts_recv_ms`。
     pub async fn run_cycle(&mut self, now_ms: i64) -> Result<CycleStats, PipelineError> {
         let symbols = self.symbols.clone();
         if symbols.is_empty() {
@@ -196,10 +248,10 @@ impl Pipeline {
 
         let mut stats = CycleStats::default();
         for (symbol, data) in paired {
-            let quote = data.quote;
+            let QuoteData { quote, snapshot } = data;
             let quote_ts = quote.ts.expect("quote ts present");
             if !quote_day_matches(now_ms, quote_ts) {
-                // 陈旧行情（节假日/源延迟）：整条数据都不写，避免覆盖已收盘日线。
+                // 陈旧行情（节假日/源延迟）：整条不写帧也不写 PG，避免覆盖已收盘日线。
                 stats.stale += 1;
                 continue;
             }
@@ -219,37 +271,48 @@ impl Pipeline {
             };
 
             let klines = candidate_aggregator.feed(&symbol, &quote);
-            let active_klines = candidate_aggregator.active_klines_for_symbol(&symbol);
-            // 所有本轮数据库写入在同一事务中完成，成功后才推送。
-            self.db
-                .persist_cycle(&symbol, &tick, &quote, &klines, &active_klines)
-                .await?;
+            let mut active_klines = candidate_aggregator.active_klines_for_symbol(&symbol);
+            active_klines.sort_by_key(|kline| (kline.ts.unwrap_or(0), kline.period.unwrap_or(0)));
 
-            // 所有数据库写入成功后才提交内存状态；失败时候选状态随本轮丢弃。
+            // 1) 先发布 SHM 帧（fail-open：失败只计数，不中止 cycle）。
+            let quote_result =
+                self.publisher
+                    .publish_quote(&symbol, &quote, snapshot.as_ref(), now_ms);
+            record_publish(&mut stats, Kind::Quote, quote_result);
+            let tick_result = self.publisher.publish_tick(&symbol, &tick, now_ms);
+            record_publish(&mut stats, Kind::Tick, tick_result);
+            for kline in &klines {
+                let result = self.publisher.publish_bar(&symbol, kline, true, now_ms);
+                record_publish(&mut stats, Kind::Bar, result);
+            }
+            for kline in &active_klines {
+                let result = self.publisher.publish_bar(&symbol, kline, false, now_ms);
+                record_publish(&mut stats, Kind::Bar, result);
+            }
+
+            // 2) 帧发布后提交内存状态（serial/volume/aggregator 前进，避免重复序号）。
             self.aggregator = candidate_aggregator;
             self.serials.commit(&symbol, day, serial);
             self.volumes.commit(&symbol, day, cumulative);
 
-            // 推送失败不进入数据路径。
-            let quote_ok = self.push.send_quote(&symbol, &quote);
-            let tick_ok = self.push.send_tick(&symbol, &tick);
-            let kline_ok = klines
-                .iter()
-                .all(|kline| self.push.send_kline(&symbol, kline));
-            let snapshot_ok = data
-                .snapshot
-                .as_ref()
-                .is_none_or(|snapshot| self.push.send_snapshot(&symbol, snapshot));
+            // 3) 再写 PG 事务；失败记 db_failed 并继续其它标的/下一 cycle，不补造缺行。
+            if let Err(err) = self
+                .db
+                .persist_cycle(&symbol, &tick, &quote, &klines, &active_klines)
+                .await
+            {
+                stats.db_failed += 1;
+                tracing::warn!(
+                    symbol = %crate::symbol::code_of(&symbol),
+                    error = %err,
+                    "PG 写入失败（帧已发布，不阻塞后续）"
+                );
+            }
 
             stats.quotes += 1;
             stats.ticks += 1;
             stats.klines += klines.len();
-            stats.snapshots += usize::from(data.snapshot.is_some());
-            if quote_ok && tick_ok && kline_ok && snapshot_ok {
-                stats.pushed += 1;
-            } else {
-                stats.push_failed += 1;
-            }
+            stats.snapshots += usize::from(snapshot.is_some());
         }
 
         Ok(stats)
@@ -268,6 +331,24 @@ impl Pipeline {
             ))));
         }
         Ok(symbols.iter().cloned().zip(data).collect())
+    }
+}
+
+fn record_publish(stats: &mut CycleStats, kind: Kind, result: PublishResult) {
+    if result.error {
+        stats.shm_errors += 1;
+        return;
+    }
+    if !result.written {
+        return;
+    }
+    match kind {
+        Kind::Quote => stats.frames_quote += 1,
+        Kind::Tick => stats.frames_tick += 1,
+        Kind::Bar => stats.frames_bar += 1,
+    }
+    if result.fallback {
+        stats.fallback_symbols += 1;
     }
 }
 

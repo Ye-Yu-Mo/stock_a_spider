@@ -1,11 +1,11 @@
 # stock_a_spider
 
-当前版本：`v0.6.0`
+当前版本：`v0.7.0`
 
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
 
-A 股实时行情 spider：从公共行情源拉取实时行情，落库 PostgreSQL，并按
-[`market_protocol`](https://github.com/Ye-Yu-Mo/market_protocol) 协议推送到 webserver。
+A 股实时行情 spider：从公共行情源拉取实时行情，发布统一帧（43B 信封 + protobuf）到本地
+SHM 供下游低延迟消费，并在同进程单写 PostgreSQL 7 天热库。
 
 三源 failover（腾讯 → 新浪 → 东财）保证行情管道第一环不因单一公共源限流、改版或
 下线而断供。
@@ -14,14 +14,20 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 
 ```text
 腾讯 qt.gtimg.cn ─┐
-新浪 hq.sinajs.cn ─┼─→ stock_a_spider ──→ psql（ticks / quotes / klines）
-东财 push2        ─┘            └───────→ webserver（market_protocol WS）
+新浪 hq.sinajs.cn ─┼─→ stock_a_spider ──→ /dev/shm/trade-cn/*.shm（统一帧 Quote/Tick/Bar）
+东财 push2        ─┘            └───────→ psql（ticks / quotes / klines，7 天热库）
 ```
 
 - **拉取**：`FallbackChain` 按顺序尝试三源；非空请求只有完整且按请求顺序的结果才算成功。`SourceError`、空/部分结果和无匹配结果会切换到下一源；空请求直接返回空数据。停牌记录只要存在对应标的仍算成功，空值按源规则归零。
-- **落库**：先落库成功再推送；幂等 upsert，重连/重推/重启都不产生重复行。来源返回
-  **非当日**（东八区自然日）的 quote 时整条跳过——不写 ticks/quotes/klines、不覆盖已收盘日线。
-- **推送**：按 `market_protocol` 帧约定推 `Quote` / `Tick` / `Kline` / `QuoteSnapshot`，盘口只推送不落库，使用有界非阻塞队列，断线指数退避重连。帧为 protobuf 二进制（`TransportFrame`），WS 使用 binary frame 而非 JSON text frame。本项目明确采用 **best-effort**：`enqueued` 只代表进入内存队列，`sent` 只代表 writer 成功写入 socket，不代表下游 ACK；队列满或 writer 停止计入 `dropped`，已入队消息写 socket 失败计入 `failed`，连接建立和读取错误单独计数。可靠 outbox/ACK/断点重放尚未实现。
+- **发布（SHM）**：每 cycle 每标的按统一帧契约（`docs/a-online-frame-contract.md`）**先发布 SHM 帧**再写 PG：
+  Quote(6) 含五档盘口与内外盘、Tick(7) 含增量与 serial、Bar(8) 含 1m/5m/1d 与 finalized 标志；
+  `trade-cn-symbols.json` interned u16 符号表 append-only（未命中 `symbol_id=0` + canonical fallback 不丢帧）。
+  SHM 写失败/超长帧 fail-open（只计数不阻塞）；`[shm].enabled=false` 可作软件级回滚开关。
+- **落库**：同进程单写 PG（`ticks` / `quotes` / `klines`，schema 不变）；幂等 upsert，重启不产生重复行。
+  PG 失败记 `db_failed` 并继续其它标的/下一 cycle（不丢弃已发布帧、不补造缺行）。来源返回
+  **非当日**（东八区自然日）的 quote 时整条跳过——不发帧、不写 ticks/quotes/klines、不覆盖已收盘日线。
+- **保留**：内部 retention 默认停用（`legacy_retention_enabled = false`）；PG 7 天热库清理唯一归
+  `market_data` `pg_retention`；旧 `keep_ticks_days`/`keep_klines_days` 仅兼容解析并告警。
 - **调度**：交易时段（09:30–11:30、13:00–15:00，东八区）内按轮询周期拉取，非交易
   时段待机。
 
@@ -32,9 +38,9 @@ A 股实时行情 spider：从公共行情源拉取实时行情，落库 Postgre
 | 三源 failover | 主源腾讯 → 备1 新浪 → 备2 东财单只兜底；非空请求只接受完整、按请求顺序的结果；每 cycle 记录实际使用源 + 健康计数 |
 | 实时落库 | `ticks`（轮询样本序列）/ `quotes`（最新快照）/ `klines`（实时聚合），幂等键；单标的一轮写入使用数据库事务 |
 | kline 聚合 | 按 `Period`（1m/5m/…/1d）从快照累计量差分聚合，重启从已落库 bar seed 无缝续接 |
-| 协议推送 | `market_protocol` 的 `TransportFrame`/`MarketEnvelope`（Quote/Tick/Kline/QuoteSnapshot），protobuf 二进制帧，WS 断线自动重连，只发消息帧 |
-| WS 可观测性 | 有界 best-effort 队列，暴露入队、发送、丢弃、失败、连接状态和队列深度；可选 `/metrics` |
-| 交易时段调度 | 东八区交易时段轮询，节假日排除（`holidays` 配置），非交易时段待机 + 每日收盘 finalize/retention；失败任务可重试 |
+| SHM 统一帧发布 | Quote(6)/Tick(7)/Bar(8) 43B 信封 + protobuf，`/dev/shm/trade-cn/trade-cn-{quote,tick,bar}.shm`；seq/serial/finalized/fallback 按契约；`symbols_sha` 写入 header |
+| 配置热更新 | 按 mtime 重读 `config.toml`；安全参数（`poll_interval_secs`/`cycle_timeout_ms`/`holidays`/`shm.enabled`/`legacy_retention_enabled`）下轮生效，结构性参数保留旧值；非法整体保留旧值 |
+| 交易时段调度 | 东八区交易时段轮询，节假日排除（`holidays` 配置），非交易时段待机 + 每日收盘 finalize；失败任务可重试 |
 
 ## 快速开始
 
@@ -58,12 +64,16 @@ cp config.toml.example config.toml
 |---|---|
 | `SPIDER_CONFIG` | 配置文件路径（默认 `config.toml`） |
 | `SPIDER_PSQL_DSN` | `psql.dsn` |
-| `SPIDER_WS_URL` | `push.ws_url` |
 | `SPIDER_POLL_INTERVAL_SECS` | `poll_interval_secs` |
 | `SPIDER_SOURCE_TIMEOUT_MS` | `source_timeout_ms` |
 | `SPIDER_CYCLE_TIMEOUT_MS` | `cycle_timeout_ms` |
-| `SPIDER_PUSH_QUEUE_CAPACITY` | `push.queue_capacity` |
-| `SPIDER_PUSH_METRICS_BIND` | `push.metrics_bind` |
+| `SPIDER_SHM_ENABLED` | `shm.enabled` |
+| `SPIDER_SHM_ROOT` | `shm.root` |
+| `SPIDER_SHM_SLOT_COUNT` | `shm.slot_count` |
+| `SPIDER_SHM_SLOT_SIZE` | `shm.slot_size` |
+
+旧 WS 推送环境变量（`SPIDER_WS_URL` / `SPIDER_PUSH_QUEUE_CAPACITY` / `SPIDER_PUSH_METRICS_BIND`）
+已不再解析（即使值非法也不影响启动）；旧配置中的 `[push]` 节被 serde 忽略，旧配置可直接加载。
 
 ### 3. 运行
 
@@ -222,11 +232,13 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
 | `cycle_timeout_ms` | 4000 | 单轮 cycle 总预算（毫秒），必须 ≥ 3 × `source_timeout_ms` |
 | `periods` | `["1m","5m","1d"]` | kline 聚合周期 |
 | `holidays` | 空 | A 股节假日（东八区日期），M4 可替换为真实交易日历 |
-| `keep_ticks_days` / `keep_klines_days` | 30 / 365 | 保留策略窗口 |
+| `legacy_retention_enabled` | `false` | 兼容旧行为的内部 retention 开关；默认停用，7 天清理归 `market_data` `pg_retention` |
+| `keep_ticks_days` / `keep_klines_days` | 30 / 365 | 已弃用（仅 `legacy_retention_enabled=true` 时生效） |
 | `[psql].dsn` | `postgres://postgres:postgres@localhost:5432/stock_a_spider` | psql 连接串 |
-| `[push].ws_url` | `ws://127.0.0.1:8080/ws` | webserver WS 地址 |
-| `[push].queue_capacity` | `1024` | 有界内存队列容量；实际容量至少为 1 |
-| `[push].metrics_bind` | 空（不监听） | 可选 metrics 地址，建议 `127.0.0.1:9090` |
+| `[shm].enabled` | `true` | 是否发布统一帧到本地 SHM；`false` 为软件级回滚开关（保留 PG 单写） |
+| `[shm].root` | 平台缺省 `/dev/shm/trade-cn` 或 `$TMPDIR/trade-cn` | SHM 根目录（结构性，需重启） |
+| `[shm].slot_count` | `4096` | 每 kind 槽数，必须为 2 的幂（结构性，需重启） |
+| `[shm].slot_size` | `2048` | 每槽帧数据区字节数，最小 64（结构性，需重启） |
 
 ### 超时与降级
 
@@ -240,23 +252,15 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
 - **陈旧行情**：quote 与当前不在同一东八区自然日时整条跳过并计入 `stale`；连续
   600 个 cycle 全 stale（约 10 分钟）打一条 warn，恢复时打一条 info。
 
-### WS metrics
+### SHM 分发与观测
 
-配置 `[push].metrics_bind` 后，spider 提供 `GET /metrics` Prometheus-compatible endpoint；默认不监听端口。当前只暴露 WS 推送指标：
-
-| 指标 | 类型 | 语义 |
-|---|---|---|
-| `spider_push_enqueued_total` | counter | 成功进入有界内存队列的消息数 |
-| `spider_push_sent_total` | counter | writer 成功写入 socket 的消息数，不代表 ACK |
-| `spider_push_dropped_total` | counter | 队列满或 writer 停止而未入队的消息数 |
-| `spider_push_failed_total` | counter | 已入队消息 socket 写失败数 |
-| `spider_push_connect_failures_total` | counter | WebSocket 建连失败数 |
-| `spider_push_read_failures_total` | counter | WebSocket 读取错误或对端关闭数 |
-| `spider_push_reconnects_total` | counter | 成功连接次数，包含首次连接 |
-| `spider_push_queue_capacity` / `spider_push_queue_depth` | gauge | 队列容量与当前采样深度 |
-| `spider_push_connected` | gauge | 当前连接状态，1 为已连接，0 为未连接 |
-
-建议告警：`dropped_total` 或 `failed_total` 在 5 分钟内增长、`connected == 0` 持续 2 分钟、队列深度/容量持续超过 80%。这些指标是非事务性采样，且不提供下游 ACK。
+- 统一帧写入 `/dev/shm/trade-cn/trade-cn-{quote,tick,bar}.shm`，符号表 `trade-cn-symbols.json`
+  （append-only u16 interned，`symbols_sha` = 文件 SHA-256 前 8 字节写入三个 ring header）。
+- 每 cycle 日志输出 `frames_quote/frames_tick/frames_bar/shm_errors/db_failed/fallback_symbols`；
+  SHM 写失败或超长帧 fail-open（`dropped` 计入 header），不阻塞 PG。
+- 旧 WS 推送（`src/push.rs`）与 metrics（`src/metrics.rs`）已移除；运行期不再打开入站端口或连接 webserver。
+- 回滚：`[shm].enabled = false` 可关闭 SHM 发布只保留 PG 单写（软件级）；完整回滚换回旧二进制 + 旧配置即可，
+  旧二进制会忽略未知的 `[shm]` 配置节（PG schema 不变）。
 
 ## 数据源
 
@@ -286,9 +290,8 @@ src/
 ├── shm.rs             # 本地 SHM ring v1（/dev/shm/trade-cn 读写）
 ├── symbol_table.rs    # trade-cn-symbols.json v1（interned u16 符号表）
 ├── kline.rs           # kline 聚合器
-├── push.rs            # market_protocol WS 推送
-├── metrics.rs         # 可选 Prometheus-compatible 推送指标
-├── pipeline.rs        # 拉取 → 落库 → 聚合 → 推送 主管道
+├── publisher.rs       # M6 SHM 发布器（符号表合并/统一帧编码/seq/finalized 追踪）
+├── pipeline.rs        # 拉取 → 发 SHM 帧 → 落库 → 聚合 主管道
 ├── scheduler.rs       # 交易时段调度
 └── main.rs            # 二进制入口
 ```
@@ -302,14 +305,36 @@ cargo test --locked
 python3 -m unittest discover -s tests/python -p 'test_*.py' -v
 ```
 
-> 需 PostgreSQL 的集成测试（`tests/db_integration.rs` 与 `tests/pipeline_integration.rs`）默认 `#[ignore]`，运行时必须通过 `TEST_DATABASE_URL` 指向可丢弃的测试数据库；不会回退到 `DATABASE_URL` 或生产默认 DSN：
+> 需 PostgreSQL 的集成测试（`tests/db_integration.rs`、`tests/pipeline_integration.rs`、
+> `tests/shm_publish_integration.rs` 的 PG 用例）默认 `#[ignore]`，运行时必须通过 `TEST_DATABASE_URL`
+> 指向可丢弃的测试数据库；不会回退到 `DATABASE_URL` 或生产默认 DSN：
 >
 > ```bash
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test db_integration -- --ignored
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test pipeline_integration -- --ignored
+> TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
+>   cargo test --locked --test shm_publish_integration -- --ignored
 > ```
+
+## v0.7.0 说明
+
+- **单 fetcher 发布统一帧到 SHM**：每 cycle 先写 `Quote(6)`/`Tick(7)`/`Bar(8)` 帧到
+  `/dev/shm/trade-cn/`，再写 PG；帧字段/单位（价格 ×1e8、量股、额元×1e8）、五档盘口、
+  serial/seq/`finalized`（只发一次）/fallback `symbol_id=0` + `Topic` 均按
+  `docs/a-online-frame-contract.md`。SHM 失败/超长帧 fail-open；`[shm].enabled=false`
+  可作软件级回滚开关。
+- **同进程单写 PG**：schema/单位不变；PG 失败记 `db_failed` 不阻塞帧与下一 cycle，
+  不补造缺行；内存 serial/volume/aggregator 在帧发布后提交。
+- **停旧路径**：移除 WS 推送（`src/push.rs`、`tokio-tungstenite`/`futures-util`）与
+  metrics（`src/metrics.rs`）；内部 retention 默认停用（`legacy_retention_enabled=false`，
+  7 天清理唯一归 `market_data` `pg_retention`），`keep_*_days` 弃用。
+- **配置**：新增 `[shm]`（enabled/root/slot_count/slot_size，env 覆盖与校验）；旧 `[push]`
+  配置可加载但忽略；`Config::reload_from_path` 支持安全参数热更新、结构性参数保留旧值、
+  非法整体保留旧值。
+- 测试：`tests/config_reload.rs`、`tests/shm_publish_integration.rs`、更新
+  `tests/pipeline_integration.rs`；删除 `tests/push_integration.rs`、`tests/metrics_integration.rs`。
 
 ## v0.6.0 说明
 
