@@ -1,10 +1,11 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.6，2026-12-15**，`plan@stock_a_spider` 更新；v0.6：Track C（D101–D103）M4 签核 + M5/M6/M7 实现并提交；
+> 状态：**v0.7，2026-12-16**，`plan@stock_a_spider` 更新；v0.7：Track C（D101–D103）M4–M7 完成切换并验收
+> （W1/W1b/W2 通过，`docs/a-online-activation.md`），已知 `cycle_timeout` 缺陷立后续 M8（今天不改）；
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.6
+> 版本：v0.7
 > 程序阶段：`P3`
 > 事实来源：2026-12-04 UTC 对 leaf `/home/jas/apps/stock_a_spider` 的只读核对、本地
 > `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查；2026-12-15 Track C 为仓内代码/文档 +
@@ -151,6 +152,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M5 | Track C：统一帧编解码（quote/tick/bar）+ 本地 SHM 分发库（Rust/Python client） | 与 qc-dist 43B 信封对齐；seqlock/latest+delta/seq+gap |
 | M6 | Track C：单 fetcher 唯一外部拉取点 → SHM 发布 + 同进程单写 PG 热库 + 停旧 WS/内部清理 | 帧先发布；表结构不变可回滚；停重复/旧路径 |
 | M7 | Track C：7 天热库/每日 Parquet 收口 + 不可再生录制（按签核）+ D103 切换/回滚 runbook | 协调 market_data 导出 cron/7d guard；ops 切换，旧线保留 ~1 周 |
+| M8 | 后续修复：cycle_timeout 指标化/调优 + SHM-serial/PG 事务顺序语义 + serial gap 验收口径（2026-12-16 立项，今天不改，排期后续） | 278 次超时/31 个 serial gap 的已知缺陷可观测、可调优、口径固化 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -344,6 +346,44 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
   并列出待 main/quant-core/ops/user 签核清单（`a-online-track-c.md` §9）。
 - 帧扩展与 Track B 已签核字段号兼容（字段 1–14 / 1–5 不动），并请 quant-core 确认 kind=8/扩展字段。
 
+### M8 — 后续修复：cycle_timeout 指标化/调优 + SHM-serial/PG 顺序语义 + serial gap 验收口径
+
+> 2026-12-16 · main 批准立项（W2 后写入 PLAN/TODO；**今天不改代码/配置**，排期后续）。Track C 已按
+> 「带已知 cycle_timeout 问题」验收（`docs/a-online-activation.md` §S2，W1/W1b/W2 通过）。
+>
+> 事实（2026-12-16 首个交易日，ops `op-mxpt0che-7bcb92`/`op-mxpt9g31-c20057` 只读诊断）：
+> `spider.log` `cycle 超时`（WARN「cycle 超时，跳过本周期」）**278 次**（01:33:05–06:53:06 UTC，约 6.8% 轮次）；
+> `PG 写入失败`=0、`db_failed=`=0；SHM quote/tick `write_count=765,065` vs PG `ticks=765,034`，差 31 =
+> PG `serial_gaps=31`（每处单个 code 缺 1 个 serial，分散全天）。klines 覆盖 200 codes（1m 235–242、5m 49–50、1d=200），
+> OHLC bad=0。机制：正常 cycle ≈2.5s（+1s sleep）vs `cycle_timeout_ms=4000`；超时在 fetch 阶段（约 247 次）→ 整轮无帧无 PG
+> （无 serial gap）；超时在循环内 `persist_cycle().await`（约 31 次）→ 在途标的已发 SHM 帧并提交内存 serial、PG 事务被取消
+> → 1 个 serial gap（M6 为 fail-open 把 serial/SHM 发布放在 PG 前；旧代码先 PG 后 commit serial）。
+
+#### 目标 / 交付物
+
+1. **超时/部分 cycle 可观测**：`cycle 超时` 计数、取消阶段（fetch/persist）、丢弃标的/行数、超时持续时间进入日志字段/指标，
+   可被巡检与验收脚本读取（不再只有一条 WARN）。
+2. **超时频率与预算调优**：基于实测（278 次日分布、fetch 慢在哪一源、persist 耗时、连接池/事务批量化空间）给出方案：
+   cycle/source 预算参数（D25 热更新 + 用户批准，不硬编码）、per-symbol PG 事务耗时优化或批量策略；
+   保持源级超时、cycle 预算校验（≥3×源预算）与陈旧防护语义；更新 `config.toml.example`/README/测试。
+3. **超时取消时的 SHM/serial 与 PG 语义**：明确并实现（保留 gap 并计数/告警，或调整提交顺序避免「SHM 已发 / PG 缺行」；
+   不破坏 `seq`/`serial` 契约、不补造缺行、不双写）；更新 `docs/a-online-frame-contract.md` / `docs/a-online-track-c.md`。
+4. **验收口径固化**：`docs/a-online-s2-close-checklist.md`：serial gap 必须可解释为「单 code 单 serial + `cycle 超时` 证据」
+   或 PG 写失败 fail-open；未解释 gap / 值损坏 / OHLC 异常仍硬门失败。
+5. **可选评估**：M7 recorder 首日 2,621 parts / 98.4 MB 的小文件数量（flush_secs/分片参数，热更新）是否调整（可另列）。
+
+#### 不做
+
+- 不改 broker/THS/EC/真钱参数；不改 PG schema；不扩 watchlist；不引入新外部拉取点/新入站端口；
+  不在本 M 直接部署（需 ops 按流程）；不改 `docs/a-online-frame-contract.md` 已签核字段号/语义（除取消语义澄清）。
+
+#### 验收标准
+
+- 单测/集成测试覆盖超时取消场景（fetch 阶段整轮取消、persist 阶段取消），断言可观测计数与 serial/SHM/PG 一致性行为；
+  一个交易时段实测验证超时计数、丢弃量、gap 数与日志/指标一致；配置热更新/非法值保留旧值有测试。
+- 文档同步（frame-contract / activation / close-checklist / README/CHANGELOG）；`scope_check(M8)` PASS；证据入 `docs/evidence/M8.jsonl`。
+- 详细 TODO 见 `TODO-M8.md`（排期开工前由 plan 展开/签核）。
+
 ---
 
 ## 5. 顺序与依赖
@@ -378,6 +418,13 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    M6 `870a902`/合并 `0df2cd9`），版本 v0.7.0；证据见 `docs/evidence/M5.jsonl`、`M6.jsonl`、`M7.jsonl`。
    用户澄清仅 crypto_lob 双跑，Track C 开发完即切、旧线保留约 1 周回滚；切换/回滚可执行清单与具体 leaf 路径见
    `docs/a-online-switch.md`（ops 执行，本仓不部署/不 ssh）。
+8. **Track C 切换完成（2026-12-16）**：W1/W1b/W2 全通过（ops `op-mxpt0che-7bcb92` / `op-mxpt9g31-c20057` / `op-mxq65prk`）：
+   收盘 finalize=600、0 error；SHM selftest ok/epoch=1/dropped=0；当日 PG `ticks=765,034`、`quotes=200`、
+   `klines` 1d=200/1m=48,042/5m=9,867、OHLC bad=0；M7 recorder `_SUCCESS` 一致且 finalize 幂等（765,065 行/2,621 parts/98.4MB）；
+   archive_daily 09:50 UTC 自动 `--export-only` 产出 200 分区 canonical（pg=parquet=manifest），`pg_retention verify-only` 0 异常；
+   消费者盘点收口（`docs/a-online-activation.md` §7；console/factor_maker/factor-research 读 PG 不改；ex_monitor v1 例外）。
+   已知缺陷：`cycle_timeout` 278 次/31 个单 code serial gap（非源差异/非 PG 写失败/无值损坏）→ main 批准立 **M8**（今天不改）；
+   旧 binary/config 回滚窗口约 1 周，窗口后清理按 OP-S3 + main 批准。已知源差异腾讯 `f6≠f7+f8` 口径见 frame-contract §8。
 
 ---
 
@@ -391,3 +438,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.4 | 2026-12-05 | M3 定案：shell `spider_watch.sh`（不改 src）、start.sh 加锁/pid 守卫、飞书限频告警；F8 评估结论维持快速失败 |
 | v0.5 | 2026-12-15 | Track C（D101–D103）：M4–M7 立项；只读盘点 + 单源/SHM/统一帧契约提案（`docs/a-online-*.md`）；待签核 |
 | v0.6 | 2026-12-15 | Track C M4 签核 + M5/M6/M7 实现验收合并（v0.7.0：统一帧/SHM、单 fetcher 单写 PG、5 档录制 + runbook）；收尾 ops 切换/回滚清单 |
+| v0.7 | 2026-12-16 | Track C 切换完成验收（W1/W1b/W2 通过、已知源差异 f6≠f7+f8 口径）；M8 立项（cycle_timeout 指标化/调优、SHM-serial/PG 语义、serial gap 验收口径；今天不改） |

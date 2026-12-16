@@ -204,7 +204,35 @@
     ① 超时/部分 cycle 指标化（`cycle_timeout` 计数/取消位置/丢弃行数）与调优（提高 cycle 预算需 D25 热更新+批准，
     或缩短 per-symbol PG 事务耗时）；② 决策超时取消时 serial/SHM 语义（保留 gap 记录 vs 调整顺序）。
     在修复前，验收口径为：serial gap 必须可解释为「单 code 单 serial + cycle 超时日志/无 PG 写入失败」，且不得有值损坏/OHLC 异常。
-- **W2（archive_daily 日导/归档，09:55–10:10 UTC）**：待 ops 执行后回填并给最终切换结论。
+- **W2（archive_daily 日导/归档，09:50 UTC 自动运行，13:35 UTC 只读重跑 `op-mxq65prk` exit=0）：PASS**
+  - `archive.log`：`dump ticks 2026-12-10: 807828 行` 等历史后，出现当日
+    `dump ticks 2026-12-16: 765034 行 (parquet 765034)`、`klines:1m 48042 (48042)`、`klines:5m 9867 (9867)`；
+    无 archive_daily 残留进程；cron 第 87 行仍为唯一 `50 9 * * 1-5 … archive_daily.py --export-only`，**无 active --clean**。
+  - canonical 校验：`INDEX 2026-12-16 ticks/klines:1m/klines:5m entries=200`；
+    `LOG 2026-12-16 ticks pg=765034 parquet=765034 manifest_sum=765034`、`klines:1m 48042/48042/48042`、
+    `klines:5m 9867/9867/9867`；`VERIFY_DAY_OK 2026-12-16 datasets=3 partitions_ok`（verify_day_rc=0）。
+  - `pg_retention --verify-only`：ticks/klines:1m:cn/klines:5m:cn 三日均 `verified`（pg=parquet），
+    `summary={verified:3, failed:0, missing_unit:0, other:0, verify_failed:0, empty:0}`，`deleted=0`；
+    `pg-retention.timer` active（下次 2026-12-17 10:20 UTC）。
+  - 与 PG 当日行数完全一致（ticks 765,034 / 1m 48,042 / 5m 9,867；当日 `ticks` 与 SHM write_count 的 31 差即上述 serial_gaps 已知缺陷）。
+
+### C 轨最终验收结论（2026-12-16）
+
+**通过（带已知缺陷）：Track C（A 股在线内网单源）切换完成。**
+
+- 单 fetcher（stock_a_spider v0.7.0，pid 2265557 / sha `93f9e221…`）唯一外部拉取点；统一帧 → `/dev/shm/trade-cn` SHM
+  （quote/tick/bar，epoch=1、dropped=0、selftest ok）→ 同进程单写 PG（200 标的 `ticks`/`quotes`/`klines` 1m/5m/1d 覆盖齐全）
+  → M7 五档录制（`cn/book_quote_5l`，当日 765,065 行 / 2,621 parts / 98.4 MB，`_SUCCESS` 校验一致且 finalize 幂等）
+  → market_data 每日 canonical 导出 `cn/ticks`/`cn/bars_1m`/`cn/bars_5m`（200 分区校验通过，`pg_retention` verified 0 失败）。
+- 收盘 finalize：`finalized=600`（200 标的 × 1m/5m/1d）；日志 0 ERROR/panic/PoolTimedOut；无 8080/新增监听；
+  旧 WS push 与内部 retention 已停（`pg_retention` 唯一 7d owner）；下游 console/factor_maker/factor-research 读 PG 正常
+  （消费者盘点见 §7，无代码改动）。
+- 已知缺陷（不阻断验收、main 判定不回滚）：`cycle_timeout_ms=4000` 当日触发 278 次超时取消 → 约 247 次 fetch 阶段整轮丢失、
+  31 次循环内 `persist_cycle` 取消造成 31 个单 code 单 serial gap（PG ticks 765,034 vs SHM 765,065）；无值损坏/OHLC 异常。
+  已立后续修复 **M8**（PLAN §M8）；今天不改配置/代码。
+- 遗留/收尾：旧 binary/config 备份与回滚窗口保留约 1 周（至 ~2026-12-30 前后按 ops 记录，清理走 OP-S3 + main 批准）；
+  次日 `pg_retention` 自动运行复核；M7 recorder `retention_days` 按首日实测保持 30 天（2,621 parts 小文件偏多，可在 M8/后续评估
+  flush/分片参数，不在今日改）；`serial_gaps` 验收口径（单 code 单 serial + `cycle 超时` 证据，或 PG 写失败 fail-open）已写入清单。
 
 ### 回滚确认
 
