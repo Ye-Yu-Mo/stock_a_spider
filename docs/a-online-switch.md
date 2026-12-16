@@ -98,7 +98,8 @@
 
 - [ ] `/dev/shm/trade-cn/*.shm`：`write_count` 持续递增、latest age 正常、seq 无意外 gap、`dropped=0`；
       `trade-cn-symbols.json` 合法且 `symbols_sha` 与 header 一致。
-- [ ] PG `ticks` / `klines`：行数、最新 ts、样本标的字段（价格定点×1e8、量股、金额、`in_vol+out_vol=total_vol`、
+- [ ] PG `ticks` / `klines`：行数、最新 ts、样本标的字段（价格定点×1e8、量股、金额、`total_vol` 与
+      `in_vol`/`out_vol` **各自原样核对**（腾讯源 `f6≠f7+f8` 已知差异见 frame-contract §8，不把 sum_gap 当失败）、
       market 枚举）与旧逻辑一致；`quotes` 继续 upsert；`serial`/幂等事务正常。
 - [ ] 下游读 PG 正常：`factor_maker`（1d 当日/尾差）、`console`（1m/实时价）、`factor-research`（1m）无报错；
       下游代码未改（仍读 PG）。

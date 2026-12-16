@@ -54,6 +54,11 @@
 > **触发**：S1 全绿后等待首个交易时段；期间不重启/不改配置。任一硬门失败 → 立即按 rollback（`new` 模式）回旧线并保留现场。
 >
 > **建议阈值（会话内 01:45 UTC 起两次采样，间隔 ≥60s；均为只读）**：
+>
+> **2026-12-16 S2 v2 说明**：quote 等式审计 ALERT（`pg_gap_nonzero` / `shm_gap_nonzero`）已核实为上游腾讯源
+> 原始字段 `f6(total) ≠ f7(out)+f8(in)` 已知源差异（见 frame-contract §8），**不是回滚门**；
+> `same_frame` 9/336 为同秒相邻 cycle 竞态（SHM 先发/PG 后提交），审计应按 `(ts, seq)` 同 cycle 对齐或容忍
+> ≤1 cycle，不判写者 bug。其余硬门见下表。
 > - SHM：`quote`/`tick` 的 `write_count` 每次 60s 增量 >0 且无 >10s 停滞（预期 ~200 标的×~1 轮/s ≈ 10k+/60s）；
 >   `bar` 增量 >0（active 更新；`finalized` 只在边界/收盘增加）；`dropped=0`；`epoch` 稳定；
 >   `latest` 的 `ts_recv_ms` 落后当前 ≤10s（交易时段内）；`selftest ok`。
@@ -72,7 +77,8 @@
 
 - [ ] **SHM 帧（交易时段内两次采样 ≥60s）**：
       `trade-cn-quote.shm`/`tick.shm`/`bar.shm` `write_count` 递增；`epoch` 不变（除非重启）；`dropped=0`；
-      `--selftest` 仍 ok；Python client `--dump quote` / 自定义只读抽样：symbol / market(3/4) / `in_vol+out_vol=total_vol` /
+      `--selftest` 仍 ok；Python client `--dump quote` / 自定义只读抽样：symbol / market(3/4) / `total_vol` 与
+      `in_vol`/`out_vol` 各自原样核对（腾讯源 `f6≠f7+f8` 已知源差异见 frame-contract §8，sum_gap 非零不算失败）/
       五档 bids/asks / flags 合理；`seq` 每 `(kind, StreamKey)` 连续无意外 gap（next seq = last+1，fallback id=0 按 symbol 分桶）；
       最老槽未被覆盖（write_count - last_seen ≤ slot_count）或记录 Overwritten（仅当读者慢；非写者问题）。
 - [ ] **PG 单写**：`pgrep -x stock_a_spider` 始终 1 个；`ticks`/`quotes`/`klines` 行数持续增长、`max(ts)` 进入当前交易日；
@@ -144,7 +150,22 @@
 
 ### S2 验收记录
 
-- （待 2026-12-16 交易时段后填写：两次采样 SHM header/dump、seq/gap、PG 行数/字段抽样、下游 200/日志、
+**盘中只读复核（S2 v2，ops `op-mxpnys2v-3f772a`，2026-12-16 05:14–05:16 UTC）：硬门全绿，4 条 ALERT 已定性为已知源差异（main 判定不回滚）。**
+
+- 硬门：单 spider pid（2265557，sha `93f9e221…`）；无 8080/新增监听；SHM quote +4,849 帧/90.8s（~3,205/min）、
+  tick +4,896、bar +15,112；epoch=1、dropped=0、gaps=0、200 streams；`--selftest ok`（symbols=200、kinds=bar/quote/tick）；
+  PG ticks age 2.0s、quotes 200 fresh、klines 1m max_age 56s、serial missing=0、OHLC bad=0；console 200；
+  recorder active、manifest 一致；watchdog failures=0；spider 日志 0 error；磁盘/资源正常。
+- 4 条 ALERT（均 quote 内外盘等式审计，**非写者 bug**）：
+  - 根因：直连腾讯原始字段核实 6/6 标的 `f6(total) - (f7 out + f8 in) ≠ 0`（差 0.01–0.04%，如 `SSE:560010`
+    raw_gap=238,600 股）；解析器/SHM/PG 逐值一致原样透传；
+  - `pg_gap_nonzero 139/200`、`shm_gap_nonzero 128/200`：同一已知源差异；
+  - `same_frame` 9/336 差异：同秒相邻 cycle 竞态（SHM 先发/PG 后提交）。
+  - 处理口径已写入 `docs/a-online-frame-contract.md` §8：保留 `total_vol` 与 `in_vol`/`out_vol` 各自审计，
+    不静默放宽、不归一化/不伪造；合成 fixture 等式断言不变（不改代码/测试）。
+- 待办（今日收盘后）：`docs/a-online-s2-close-checklist.md`（W1 07:05–07:20 UTC 只读 + W1b recorder finalize 写 `_SUCCESS`；
+  W2 09:55 UTC 后 archive_daily 日导/归档校验）；结果回报 main/plan 后回填本记录并给切换结论。
+- （以下为原待填项，按收盘后清单回填：两次采样 SHM header/dump、seq/gap、PG 行数/字段抽样、下游 200/日志、
   recorder part/manifest/cursor + duckdb 读回 + 收盘 `_SUCCESS`、archive_daily/pg_retention、资源/体积；异常/回滚情况）
 
 ### 回滚确认
@@ -214,3 +235,22 @@
       确认 8080 无监听、`pg_retention` 唯一清理、无新增端口。
 - [ ] 如 S1/S2 任一硬门失败触发回滚：走 lib `m6_rollback_core new`（先批准回滚 op），恢复旧 binary/config、
       停 recorder、保留现场；回滚后向 main/plan 报告并复盘（不改 PG schema）。
+
+## 7. 消费者切换盘点（2026-12-16，plan）
+
+> 依据 `docs/a-online-inventory.md` §4 消费者矩阵 + S2 v2 复核 + 各仓现状（只读文档/线上证据核对）。
+> 结论：**下游均读 PG，表结构/字段语义未变 → 无需改代码或切换 SHM**；仅剩每日导出/归档的收盘验收与 1 周回滚窗口。
+
+| 消费者 | 读路径 | 是否需要切换/收口 | 剩余项 | ETA |
+|---|---|---|---|---|
+| `stock_a_spider` 自身（单写者） | SHM `/dev/shm/trade-cn` + PG `ticks/quotes/klines` | 已切（M6 v4 active，单 pid；旧 WS push/内部 retention 已停） | 收盘 finalize + recorder `_SUCCESS` + archive_daily 验收；旧 binary/config 备份保留至 ~2026-12-23 | 今日 W1/W2（见 `a-online-s2-close-checklist.md`） |
+| `console` | PG `klines` A 1m / 最新价（`marketdb.py`，缓存 15–20s） | 否（读 PG 不变） | S2 v2 已确认 `/api/v1/meta` 200；收盘后再核一次读取正常即可 | 今日 W1/W2 |
+| `factor_maker` | PG `klines` A 1d 当日/尾差、`check_psql` | 否（读 PG 不变） | S2 v2 无 psql/klines 报错；下一交易日盘中轮确认（代码未改） | 今日 W1 观测；持续 |
+| `factor-research` | 手工只读 PG `klines` 1m（`t_screen`/`t_sim`） | 否（读 PG 不变） | 抽一次 1m 查询只读确认 | 今日 W1 |
+| `market_data`（`archive_daily` / `pg_retention` / `backup_pg_market`） | PG → canonical Parquet（`cn/ticks`、`cn/bars_1m`、`cn/bars_5m`） | 已恢复（M80，12-15 12:32Z `op-mxoo6vjy`：1 条 active `--export-only` 行、无 `--clean`；12-12..12-15 回填/校验通过；`verify-only` 0 failed） | 今日 09:50 UTC（17:50 CST）首次交易日自动导出（12-16 当日）→ W2 校验行数/分区/sidecar；次日 `pg_retention` 无 `verify_failed`；`quotes` 不建 canonical、`klines(1d)` 不入导（M80 口径）；spider 内部 retention 已停（唯一 7d owner=`pg_retention`） | W2 今日 09:55–10:10 UTC；次日保留验证 |
+| `ex_monitor`（MacBook Air） | 直连腾讯 ETF 报价（提交母单时） | **不切换**（v1 例外，执行路径；不改） | 无；如需接入 SHM 另立项 | 不本轨 |
+| 未来 SHM 消费者（quant-core / 策略） | Rust `stock_a_spider::shm` / Python `python/trade_cn_shm.py` | 可选，不强切；客户端/契约已交付（M5） | 无阻塞；新消费者按 `docs/a-online-client.md` 接入 | 按需 |
+| `market_board` / WS webserver(8080) | 已退役/无进程 | 无（8080 不再监听） | 无 | — |
+
+- 未决/依赖项：无跨仓代码改动；W2 的 `archive_daily` 首次自动导出是今日 C 轨闭环的最后一环；若 W2 失败，按
+  `market_data/docs/online-export-retention.md` 处理（fail-closed 保行，不影响在线写入），不改 spider。

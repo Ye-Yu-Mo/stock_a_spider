@@ -112,7 +112,7 @@ WantedBy=multi-user.target
 | 5 | `symbol` | VARCHAR | payload 第 1 字段 canonical（`SSE:560010`/`SZSE:000001`） |
 | 6 | `market` | BIGINT | Quote 13：3=SSE, 4=SZSE |
 | 7-11 | `price_e8`,`open_e8`,`high_e8`,`low_e8`,`prev_close_e8` | BIGINT | 定点 ×1e8（`price_e8` = Quote `last_e8`） |
-| 12-15 | `total_vol`,`total_amount_e8`,`in_vol`,`out_vol` | BIGINT | 量=股，额=元×1e8；`in_vol+out_vol=total_vol` 原样落列 |
+| 12-15 | `total_vol`,`total_amount_e8`,`in_vol`,`out_vol` | BIGINT | 量=股，额=元×1e8；`total_vol` 与 `in_vol`/`out_vol` **各自原样落列**（上游腾讯源 `f6≠f7+f8` 已知差异见 frame-contract §8；不归一化/不修正） |
 | 16-19 | `bid_e8`,`ask_e8`,`bid_qty`,`ask_qty` | BIGINT | Quote 6-9，买一/卖一价与量 |
 | 20-24 | `bid1_price_e8`..`bid5_price_e8` | BIGINT NULL | Quote.bids[0..4].price_e8 |
 | 25-29 | `bid1_vol`..`bid5_vol` | BIGINT NULL | Quote.bids[0..4].volume（股） |
@@ -187,6 +187,8 @@ WantedBy=multi-user.target
 - **同字段语义**：`price_e8`/`open_e8`/`high_e8`/`low_e8`/`prev_close_e8` 定点 ×1e8，`total_vol`/`in_vol`/`out_vol`
   为股、`total_amount_e8` 为元×1e8，五档为 Quote 17/18 扁平化，`flags` 与 PG/帧口径一致；与 PG `ticks`/`quotes`
   和 `market_data archive_daily` 日导的 Quote 语义对齐（同源 Quote 字段/内部盘/五档）。
+- **已知源差异（frame-contract §8）**：线上腾讯源原始 `f6(total)` 可能 ≠ `f7(out)+f8(in)`（差 0.01–0.04%）；
+  recorder **原样落列** `total_vol`/`in_vol`/`out_vol`，不重算、不修正、不伪造等式；审计分别保留 total 与 in/out 核对。
 - **canonical 仍归 `market_data`**：`cn/ticks`、`cn/bars_1m`、`cn/bars_5m`（及 main 确认的 `quotes`/`1d` 口径）
   由 `market_data` 唯一离线生产者产出；本录制是 5 档盘口的补充历史数据集（`cn/book_quote_5l`），不替代
   `archive_daily`、不改其脚本/cron、不改 PG schema。

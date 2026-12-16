@@ -52,7 +52,11 @@
   - 金额一律 **元×1e8**；腾讯字段 57（万元×10000→元整数）×1e8。单只标的日成交额远低于 int64 上限（~9.2e10 元）。
   - 缺失值不用 0 伪造；按 flags 标注（`Quote.flags` 是 **payload 级**字段，与 43B 信封 flags 命名空间独立；
     Track B bit0 `last_missing`、bit1 `bid_ask_fallback_mid`、bit2 `exchange_ts_missing`；A 股无盘口源如东财时
-    bids/asks 为空并按既有规则处理）。**契约：`in_vol + out_vol == total_vol`**（同源；测试用 fixtures 锁定）。
+    bids/asks 为空并按既有规则处理）。
+  - **量等式契约与已知源差异**：合成契约 fixture 锁定 `in_vol + out_vol == total_vol`；但线上腾讯源原始字段
+    **`f6(total) ≠ f7(out) + f8(in)`** 是已知上游源差异（6/6 标的 raw_gap≠0，差 0.01–0.04%，见 §8）。
+    producer 必须**原样透传** `total_vol`/`in_vol`/`out_vol`：不得归一化、不得改写任一字段伪造等式、不得静默放宽；
+    审计保留三者各自独立核对（raw ↔ SHM ↔ PG），`sum_gap` 仅作诊断并归类为已知源差异。
 
 ## 2. `Quote`（kind=6, schema_version=1）
 
@@ -83,7 +87,8 @@ A 股仅在尾部追加 15–18（proto3 未知字段向后兼容；TW 侧可忽
 - `Level` 为嵌套/独立 message（字段号 1=price_e8、2=volume），与 `market_protocol.QuoteSnapshot.Level` 语义一致
   但用定点 `price_e8`、量股（不用 double）。
 - 一次 quote 帧同时承载成交快照 + 五档盘口（不再单独推 `QuoteSnapshot` 帧；payload 约 200B 内，远小于 1MiB）。
-- A 股 quote 的 `in_vol + out_vol` 应与 `total_vol` 一致（同源；测试用 fixtures 锁定）。
+- A 股 quote 的 `in_vol + out_vol == total_vol` 是**合成契约 fixture 的断言**（`tests/fixtures/trade_cn_vectors.json` /
+  `tests/frame_contract.rs` 锁定），不代表线上腾讯源原始字段恒满足；线上已知源差异与审计口径见 §8。
 
 ## 3. `Tick`（kind=7, schema=1）与 `Bar`（kind=8, schema=1）
 
@@ -192,7 +197,7 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
   不丢帧**（已写入 §1/§4）。
 - quant-core 确认 kind=8 `Bar` 1–13 字段号与类型（不复用 kind=3 bar1m；同 bar_start 可多次 `finalized=false`，
   `finalized=true` 后不得再发）；Quote 15–18/Level、Tick 6、market 3–5 均为 schema=1 兼容追加；
-  `in_vol+out_vol=total_vol` 契约。
+  `in_vol+out_vol=total_vol` 契约（合成 fixture 口径；线上腾讯源 `f6≠f7+f8` 已知差异见 §8，不改变字段号/类型）。
 - SHM：stock_a_spider 自持 `/dev/shm/trade-cn/` writer/reader；布局 version=1 与 `quant-core/docs/market-shm.md` §1–§3
   逐字节一致（crc32c 仅覆盖 frame[0..len]；reserved 16B=0；symbols_sha=符号表文件 SHA256 前 8 字节 BE；epoch 重启+1；
   覆盖判 Overwritten/Gaps 不补 0；更高 version 拒绝）；共享文档 + 测试向量，不互引 Rust crate 依赖；quant-core 复核确认；
@@ -229,7 +234,8 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
 - **共享测试向量**：`tests/fixtures/trade_cn_vectors.json`（固定字节）：
   - `crc32c_check`：`"123456789" → 0xe3069283`；
   - `frame.quote` / `frame.tick` / `frame.bar` / `frame.fallback_quote`：`payload_hex` /
-    `frame_hex` / `decoded`（含 `in_vol + out_vol == total_vol` 与应用默认值省略）；
+    `frame_hex` / `decoded`（合成契约 fixture，含 `in_vol + out_vol == total_vol` 与默认值省略）；
+    该等式仅锁合成 fixture 的编码/解码往返，**不得用于线上腾讯源数据审计**（见 §8）；
   - `shm.header`（`QMSM` 64B 头，kind=6/slot_count=8/slot_size=512/epoch=3/write_count=17/
     dropped=2/symbols_sha 前缀）与 `shm.slot0`（seqlock=2/len/crc32c/frame/零填充）；
   - `symbols.json` 与 `sha256_prefix_be`。
@@ -237,3 +243,37 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
     test_trade_cn_shm.py`）与 Rust↔Python 对拍（`tests/python_shm_client.rs`）均以该文件锁定字节；
     供 quant-core 复核，不互引 Rust crate 依赖。
 - **版本**：`stock_a_spider` 0.6.0；新增依赖 `crc32c = "0.6"`、`sha2 = "0.10"`（纯 Rust，无新增 unsafe/mmap）。
+
+## 8. 已知源差异：腾讯原始字段 `f6(total) ≠ f7(out) + f8(in)`（2026-12-16 核实）
+
+> 依据：S2 v2 只读复核（ops `op-mxpnys2v-3f772a`，2026-12-16 05:14–05:16 UTC）+ 直连腾讯原始字段核对；
+> main 判定**不回滚**（`msg-20261216-472437-b6kz`）。
+
+### 8.1 事实
+
+- 腾讯 `qt.gtimg.cn` 原始字段：`f6`（累计成交量 total）、`f7`（外盘 out）、`f8`（内盘 in）。
+  线上样本 **6/6 标的 `raw_gap = f6 - (f7 + f8) ≠ 0`**，差幅 0.01–0.04%
+  （例：`SSE:560010` `raw_gap = 238,600` 股）。
+- S2 v2 同一已知源差异在内部链路的观测：`pg_gap_nonzero 139/200`、`shm_gap_nonzero 128/200`。
+- 解析器 → 帧编码 → SHM → PG 对该三字段**逐值一致、原样透传**（单位：原始字段 ×100 = 股）；不是写者 bug。
+- S2 v2 的 `same_frame` 9/336 字段差异为**同秒相邻 cycle 竞态**：SHM 先发布新 cycle 帧、PG 同轮提交稍后完成，
+  审计按 `ts` 取 latest 时可能跨一拍；不是写者错配。
+
+### 8.2 处理规则（契约行为）
+
+1. **Producer（`stock_a_spider`）**：`total_vol`、`in_vol`、`out_vol` 按源值原样编码 / 发布 SHM / 写 PG / 录制；
+   **禁止**把 `total_vol` 改成 `in_vol + out_vol`，也**禁止**按比例调整 `in_vol`/`out_vol`；不得用 0 伪造缺失。
+2. **契约断言**：`in_vol + out_vol == total_vol` 仅在合成 fixture（`tests/fixtures/trade_cn_vectors.json`、
+   `tests/frame_contract.rs`、录制器测试数据 `tests/python/test_trade_cn_book_recorder.py`）成立，继续保留锁定编解码/往返；
+   **不对线上腾讯源数据施加该等式断言**（不改 schema、不改字段语义）。现有 `tests/frame_contract.rs:211-212`
+   断言针对合成 fixture（`in_vol=40000`, `out_vol=60000`, `total_vol=100000`），保持不变。
+3. **审计 / 告警**：`total_vol` 与 `in_vol`/`out_vol` **各自独立审计**：
+   - 逐值核对 raw ↔ SHM ↔ PG；same-frame 对账按 `(ts, seq)`（同 cycle）而非 latest 选取，或容忍同秒相邻
+     cycle 一拍差（≤1 cycle），不把一拍竞态判为写者缺陷；
+   - `sum_gap = (in_vol + out_vol) - total_vol` 记录为**诊断量**，非零归类为「已知源差异」（信息/ALERT 可保留但不作为回滚门）；
+   - 只有「raw 自身相等但内部不一致」或「raw ↔ 内部逐值不一致」才是回归/写者缺陷告警；
+     不得静默放宽逐值一致性校验，也不得像 PG 写 0 或改写字段来伪造等式。
+4. **下游消费者**：量口径使用 `total_vol`（与 PG `ticks.volume`/`klines.volume` 同源）；需要内外盘拆分时直接用
+   `in_vol`/`out_vol`（二者之和不保证等于 `total_vol`）。录制器原样落列（见 `docs/a-online-recording.md`）。
+5. **测试说明**：本次为文档口径更新，**不要求改代码/测试**（现有断言仅作用于合成 fixture）。如后续要补已知源差异的
+   回归测试，应新增「raw_gap 非零的 quote 经解析/编码/SHM/PG 原样透传且不被改写」的 fixture/测试，按 todo 流程实现。
