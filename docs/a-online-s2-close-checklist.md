@@ -108,13 +108,35 @@ FROM klines WHERE market='A'
   AND (to_timestamp(ts/1000) AT TIME ZONE 'Asia/Taipei')::date = DATE '2026-12-16'
 GROUP BY period ORDER BY period;"
 
-# serial 连续（每标的当日 serial 无缺口）
+# serial 连续（每标的当日 serial 无缺口；若 >0 必须跑下方超时/写失败诊断归类，不得直接放行）
 docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider -At -F '|' -c "
 SELECT count(*) FROM (
   SELECT code, serial, lag(serial) OVER (PARTITION BY code ORDER BY serial) AS prev
   FROM ticks WHERE market='A'
     AND (to_timestamp(ts/1000) AT TIME ZONE 'Asia/Taipei')::date = DATE '2026-12-16'
 ) s WHERE prev IS NOT NULL AND serial <> prev + 1;"
+
+# 超时 / PG 写失败诊断（WARN 级，grep ERROR 抓不到）
+grep -c 'cycle 超时' /home/jas/apps/stock_a_spider/spider.log
+grep -n 'cycle 超时' /home/jas/apps/stock_a_spider/spider.log | tail -10
+grep -c 'PG 写入失败' /home/jas/apps/stock_a_spider/spider.log
+grep -o 'db_failed=[0-9]*' /home/jas/apps/stock_a_spider/spider.log | sort | uniq -c | tail -10
+# 若 serial_gaps>0，列出缺口明细（应见单 code 单 serial 缺口分散）
+docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider -At -F '|' -c "
+SELECT code, prev_serial, serial, prev_ts, ts, ts-prev_ts AS dt_ms FROM (
+  SELECT code, ts, serial,
+    lag(serial) OVER (PARTITION BY code ORDER BY serial) AS prev_serial,
+    lag(ts) OVER (PARTITION BY code ORDER BY serial) AS prev_ts
+  FROM ticks WHERE market='A'
+    AND (to_timestamp(ts/1000) AT TIME ZONE 'Asia/Taipei')::date = DATE '2026-12-16'
+) s WHERE prev_serial IS NOT NULL AND serial <> prev_serial + 1 ORDER BY ts, code;"
+# klines 每 code 覆盖分布（对照缺口 code 是否少 bar）
+docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider -At -F '|' -c "
+SELECT period, count(*) AS codes, min(cnt), max(cnt), sum(cnt) FROM (
+  SELECT code, period, count(*) AS cnt FROM klines WHERE market='A'
+    AND (to_timestamp(ts/1000) AT TIME ZONE 'Asia/Taipei')::date = DATE '2026-12-16'
+  GROUP BY code, period
+) g GROUP BY period ORDER BY period;"
 
 # OHLC 合法性
 docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider -At -F '|' -c "
@@ -143,7 +165,13 @@ ORDER BY code LIMIT 3;"
 - `quotes`：`code=200`；`max(ts)` 在 06:58–07:05 UTC 区间；两采样不变。
 - `klines`（当日）：`period` 含 `1m`/`5m`/`1d`，**每个 period `count(DISTINCT code)=200`**；行数参考 12-15
   （1m 47,240；5m 9,626；1d 200），记录实际值；两采样行数不变（finalize 完成）；`1d` 行数=200 且 OHLCV/amount 非空；
-- `serial` 缺口行数 = 0；OHLC 非法行数 = 0；`quotes` 内外盘 `nonzero_gap` 记录（预期非零 = 已知源差异，不判失败；
+- `serial` 缺口行数：预期 0。若 >0：**不得直接放行**，用上面的诊断归类：
+  - 若 `PG 写入失败`/`db_failed`>0 → PG 写失败 fail-open（按设计缺行不补造，记录失败次数/原因）；
+  - 若 `cycle 超时`>0 且缺口为「单 code 缺 1 serial、时间分散」→ `cycle_timeout` 中途取消的部分 cycle 缺陷
+    （2026-12-16 首日实测：278 次超时、31 条 gap；记录为已知问题并开后续修复，不判值损坏/不回滚）；
+  - 其余未解释缺口 → 硬门失败，保留输出回报 main/plan。
+  - 同时记录 `SHM quote/tick write_count − PG ticks 计数` 差值（与缺口数对照）与 klines 每 code 覆盖分布。
+- OHLC 非法行数 = 0；`quotes` 内外盘 `nonzero_gap` 记录（预期非零 = 已知源差异，不判失败；
   若 `nonzero_gap=0` 也记录）。
 - 下游只读：`curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8501/api/v1/meta` = 200；
   console 盘中价/1m 接口读取正常；`factor_maker`（近日日志无 psql/klines 报错）；`factor-research` 手工 1m 只读查询正常。
@@ -322,7 +350,9 @@ systemctl --user status pg-retention.timer --no-pager | head -10
 **全部满足才报「C 轨切换完成」**：
 1. W1：spider 单 pid/版本不变、`收盘 finalize 完成`、日志 0 error；SHM selftest ok/epoch 稳定/dropped=0、
    quote/tick 收盘后 write_count 不再增长、bar finalized 帧存在；PG 当日 ticks/quotes/klines 覆盖 200 标的、
-   serial 无缺口、OHLC 合法、1d 200 行、两采样停止增长；下游 console 200。
+   serial 无缺口（若有须按 §1.3 诊断归类并记录已知问题，不得静默放行）、OHLC 合法、1d 200 行、两采样停止增长；下游 console 200。
+   `manifest.json` 的 `success` 字段实为「`_SUCCESS` 是否存在」：W1 finalize 前 `success=false` 属**预期**（manifest_ok/tot_match 为真即可），
+   W1b 后必须转为 true。
 2. W1b：recorder `_SUCCESS` 存在且 manifest_sha256/total_rows 一致；重复 finalize 幂等；manifest part sha 一致。
 3. W2：archive_daily 09:50 UTC 自动运行成功，`cn/ticks`/`cn/bars_1m`/`cn/bars_5m` 当日 200 分区校验通过；
    `pg_retention --verify-only` 0 异常；无清理发生。

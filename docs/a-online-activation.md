@@ -165,8 +165,46 @@
     不静默放宽、不归一化/不伪造；合成 fixture 等式断言不变（不改代码/测试）。
 - 待办（今日收盘后）：`docs/a-online-s2-close-checklist.md`（W1 07:05–07:20 UTC 只读 + W1b recorder finalize 写 `_SUCCESS`；
   W2 09:55 UTC 后 archive_daily 日导/归档校验）；结果回报 main/plan 后回填本记录并给切换结论。
-- （以下为原待填项，按收盘后清单回填：两次采样 SHM header/dump、seq/gap、PG 行数/字段抽样、下游 200/日志、
-  recorder part/manifest/cursor + duckdb 读回 + 收盘 `_SUCCESS`、archive_daily/pg_retention、资源/体积；异常/回滚情况）
+
+**收盘后 W1 / W1b 验收记录（2026-12-16 07:25–07:34 UTC；ops `op-mxpt0che-7bcb92`、`op-mxpt9g31-c20057`）：**
+
+- **W1（收盘只读，07:25–07:27 UTC，两次采样 ≥60s）**：
+  - 进程/版本/端口：单 spider pid=2265557、盘上/`/proc/pid/exe` sha `93f9e221…` 不变；`ss` 无 8080/无 A 股监听；
+    `spider.log` 07:00:09.928Z `收盘 finalize 完成 finalized=600`；`log_error_count=0`；内部 retention 默认停用（跳过）；
+    非交易时段待机至 2026-12-17 09:30；watchdog `failures=0`。
+  - SHM：`--selftest ok`（symbols=200，kinds=bar/quote/tick，dir 0700/file 0600）；两次采样完全一致：
+    quote/tick `write_count=765,065`、bar `2,353,504`、`epoch=1`、`dropped=0`、gaps=0、bar `finalized_frames=601`；
+    收盘后 write_count 不再增长（正常）。
+  - PG：两次采样一致、停止增长；当日 `ticks=765,034`（200 codes，max ts 14:59:58 CST 附近）、`quotes=200`（max ts 同）、
+    `klines=58,109`（200 codes：`1d=200`、`1m=48,042`、`5m=9,867`）；OHLC bad=0；`serial_gaps=31`（见下）；
+    `quotes inout 200|18`（18/200 内外盘不等，仍为腾讯源 f6≠f7+f8 已知差异，收盘多数收敛；非新问题）。
+  - recorder（finalize 前）：unit active 17h、journal 无 error；`--status` rows=765,065 / bytes=98,427,724 / parts=2,621 /
+    `success=false`（= `_SUCCESS` 尚未写，expected pre-finalize）；manifest `manifest_ok=True`、`tot_match=True`、bad=[]、
+    symbols=200、min/max ts 与交易时段一致；rows 与 SHM quote/tick write_count 完全一致。
+  - 下游：console meta=200、candles=200；factor_maker mock 轮 rc=0（fm_errs=3 为旧日志行）；无新错误。
+- **W1b（recorder finalize，07:33–07:34 UTC，唯一写动作：仅 recorder 输出元数据）**：
+  - `--finalize-date 2026-12-16` rc=0；`_SUCCESS` 写入 `{date:2026-12-16, manifest_sha256:
+    afae246683ed45f9a92b4c057a0c8d405c280986d9a58776a4691f741ab62017, total_rows:765065}`，
+    与 `manifest.json` bytes sha256/`total_rows`/files=2,621 一致（`SUCCESS_MATCH=True`）；
+  - 再次 `--finalize-date` rc=0 幂等（manifest sha 不变）；recorder journal 无 error。**W1b PASS**。
+- **`serial_gaps=31` 诊断与定性（只读诊断 + `op-mxpt9g31` 明细）**：
+  - 事实：`spider.log` `cycle 超时`（WARN「cycle 超时，跳过本周期」）**278** 次（01:33:05–06:53:06 UTC）；
+    `PG 写入失败`=0、`db_failed=`=0；PG ticks 中 serial 不连续 31 行，均为**单个 code 缺 1 个 serial**
+    （`serial-prev=2`，时间分散 01:39:55–06:5x UTC）；当日 klines 200 codes 覆盖，`1m` 每 code 235–242、`5m` 49–50、`1d`=200。
+  - 机制（读码 + 数字吻合）：正常 cycle 约 2.5s（+1s sleep），`cycle_timeout_ms=4000` 下出现 278 次超时取消；
+    M6 顺序为「SHM 发布 → 提交内存 serial/volume/aggregator → await `persist_cycle`（PG 事务）」。
+    超时发生在 fetch 阶段（约 247 次）→ 整轮无帧无 PG（无 serial gap）；超时发生在循环内 `persist_cycle` await
+    （约 31 次）→ 该在途标的前一刻已发帧并推进 serial，但 PG 事务被取消 → 产生 1 条 tick 缺失 = 1 个 serial gap；
+    其余后续标的未处理。SHM write_count 765,065 − PG ticks 765,034 = 31 与此吻合。
+  - **定性：非已知源差异、非 PG 写入失败、非数据损坏；是 `cycle_timeout` 取消与 M6 fail-open 顺序共同暴露的已知缺陷**
+    （WARN 级，无分项指标；旧代码先 PG 后 commit serial 故不显示 gap，但 4s 超时本身为既有配置）。
+    影响：31 条单 code 单 tick 缺失（0.004%）+ 超时轮覆盖缺口；当日吞吐 765k 仍略高于 12-15 旧线 739k，
+    klines 覆盖 200 codes、OHLC bad=0。**不触发回滚**（main 判定一致）。
+  - **处理：C 轨可按「带已知问题」验收；需开后续修复里程碑**（不在今日切换窗口改配置/代码）：
+    ① 超时/部分 cycle 指标化（`cycle_timeout` 计数/取消位置/丢弃行数）与调优（提高 cycle 预算需 D25 热更新+批准，
+    或缩短 per-symbol PG 事务耗时）；② 决策超时取消时 serial/SHM 语义（保留 gap 记录 vs 调整顺序）。
+    在修复前，验收口径为：serial gap 必须可解释为「单 code 单 serial + cycle 超时日志/无 PG 写入失败」，且不得有值损坏/OHLC 异常。
+- **W2（archive_daily 日导/归档，09:55–10:10 UTC）**：待 ops 执行后回填并给最终切换结论。
 
 ### 回滚确认
 
