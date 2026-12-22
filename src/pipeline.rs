@@ -45,6 +45,79 @@ pub struct CycleStats {
     pub db_failed: usize,
     /// 本轮走 `symbol_id=0` fallback 的帧数。
     pub fallback_symbols: usize,
+    /// true=协作停止（deadline 到期，标的边界，0 gap）。
+    pub timeout_stopped: bool,
+    /// 协作停止时未处理的标的数；未停止为 0。
+    pub symbols_skipped: usize,
+}
+
+/// 一轮 cycle 所处阶段（可取消安全：保存于 `Pipeline` 自身字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CyclePhase {
+    #[default]
+    Idle,
+    Fetch,
+    Persist,
+}
+
+/// 一轮进度快照（`Pipeline::progress()`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CycleProgress {
+    pub phase: CyclePhase,
+    pub started_ms: i64,
+    pub symbols_total: usize,
+    /// SHM 帧已发布 + 内存 serial/volume/aggregator 已提交的标的数（步骤 2 完成）。
+    pub symbols_committed: usize,
+    /// PG 事务已尝试（成功或 db_failed fail-open）的标的数（步骤 3 完成）。
+    pub symbols_done: usize,
+    /// persist 阶段在途标的 code（如 `"600000"`）；其它阶段 None。
+    pub in_flight_symbol: Option<String>,
+}
+
+impl CycleProgress {
+    /// 由进度快照计算超时报告。
+    pub fn timeout_report(
+        &self,
+        cycle_timeout_ms: u64,
+        elapsed_ms: u64,
+        cooperative: bool,
+    ) -> TimeoutReport {
+        let symbols_dropped = self.symbols_total.saturating_sub(self.symbols_done);
+        let pg_rows_dropped = self.symbols_committed.saturating_sub(self.symbols_done);
+        TimeoutReport {
+            phase: self.phase,
+            cooperative,
+            cycle_timeout_ms,
+            elapsed_ms,
+            symbols_total: self.symbols_total,
+            symbols_committed: self.symbols_committed,
+            symbols_done: self.symbols_done,
+            symbols_dropped,
+            pg_rows_dropped,
+            expected_serial_gaps: pg_rows_dropped,
+            inflight_symbol: self.in_flight_symbol.clone(),
+        }
+    }
+}
+
+/// cycle 超时报告（硬取消或协作停止）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TimeoutReport {
+    pub phase: CyclePhase,
+    /// true=协作停止（标的边界）；false=硬取消（future 被 drop）。
+    pub cooperative: bool,
+    pub cycle_timeout_ms: u64,
+    pub elapsed_ms: u64,
+    pub symbols_total: usize,
+    pub symbols_committed: usize,
+    pub symbols_done: usize,
+    /// symbols_total - symbols_done。
+    pub symbols_dropped: usize,
+    /// symbols_committed - symbols_done（预期 0 或 1）。
+    pub pg_rows_dropped: usize,
+    /// == pg_rows_dropped；仅 PG 缺行，不补造。
+    pub expected_serial_gaps: usize,
+    pub inflight_symbol: Option<String>,
 }
 
 /// 每标的每日 serial 计数器。重启时从 `ticks` 表 `max(serial)` 续接，不重置。
@@ -130,6 +203,7 @@ pub struct Pipeline {
     legacy_retention_enabled: bool,
     keep_ticks_days: u32,
     keep_klines_days: u32,
+    progress: CycleProgress,
 }
 
 impl Pipeline {
@@ -158,7 +232,13 @@ impl Pipeline {
             legacy_retention_enabled,
             keep_ticks_days,
             keep_klines_days,
+            progress: CycleProgress::default(),
         })
+    }
+
+    /// 当前/最近一轮 cycle 的进度快照；任意时刻可读（取消安全）。
+    pub fn progress(&self) -> CycleProgress {
+        self.progress.clone()
     }
 
     /// 应用热更新后的安全运行参数（`shm.enabled`、`legacy_retention_enabled`、`keep_*_days`）。
@@ -236,18 +316,65 @@ impl Pipeline {
     }
 
     /// 执行一轮完整 cycle。`now_ms` 用于判断来源行情是否为当日（东八区自然日），
-    /// 并作为本轮 SHM 帧的 `ts_recv_ms`。
+    /// 并作为本轮 SHM 帧的 `ts_recv_ms`。等价于 `run_cycle_until(now_ms, None)`。
     pub async fn run_cycle(&mut self, now_ms: i64) -> Result<CycleStats, PipelineError> {
+        self.run_cycle_until(now_ms, None).await
+    }
+
+    /// 带协作停止的 cycle：`deadline=Some(d)` 时，每个标的开始前（发布任何帧之前）
+    /// 若 `now >= d`，停止循环并返回 `Ok(stats)`（`timeout_stopped=true`，
+    /// `symbols_skipped`=剩余标的数）；phase 保持 `Persist`、`in_flight=None`，
+    /// 本标的及之后标的无帧/无 serial 前进/无 PG（0 gap）。
+    pub async fn run_cycle_until(
+        &mut self,
+        now_ms: i64,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<CycleStats, PipelineError> {
         let symbols = self.symbols.clone();
         if symbols.is_empty() {
+            self.progress = CycleProgress::default();
             return Ok(CycleStats::default());
         }
 
-        let data = self.chain.fetch_quote_data(&symbols).await?;
-        let paired = Self::pair_quote_data_with_symbols(&symbols, data)?;
+        self.progress = CycleProgress {
+            phase: CyclePhase::Fetch,
+            started_ms: now_ms,
+            symbols_total: symbols.len(),
+            symbols_committed: 0,
+            symbols_done: 0,
+            in_flight_symbol: None,
+        };
+
+        let data = match self.chain.fetch_quote_data(&symbols).await {
+            Ok(data) => data,
+            Err(err) => {
+                self.progress.phase = CyclePhase::Idle;
+                self.progress.in_flight_symbol = None;
+                return Err(err.into());
+            }
+        };
+        let paired = match Self::pair_quote_data_with_symbols(&symbols, data) {
+            Ok(paired) => paired,
+            Err(err) => {
+                self.progress.phase = CyclePhase::Idle;
+                self.progress.in_flight_symbol = None;
+                return Err(err);
+            }
+        };
+
+        self.progress.phase = CyclePhase::Persist;
+        self.progress.in_flight_symbol = None;
 
         let mut stats = CycleStats::default();
-        for (symbol, data) in paired {
+        let total = paired.len();
+        for (index, (symbol, data)) in paired.into_iter().enumerate() {
+            if let Some(deadline) = deadline
+                && tokio::time::Instant::now() >= deadline
+            {
+                stats.timeout_stopped = true;
+                stats.symbols_skipped = total.saturating_sub(index);
+                return Ok(stats);
+            }
             let QuoteData { quote, snapshot } = data;
             let quote_ts = quote.ts.expect("quote ts present");
             if !quote_day_matches(now_ms, quote_ts) {
@@ -274,6 +401,9 @@ impl Pipeline {
             let mut active_klines = candidate_aggregator.active_klines_for_symbol(&symbol);
             active_klines.sort_by_key(|kline| (kline.ts.unwrap_or(0), kline.period.unwrap_or(0)));
 
+            // 在途标的：发布 SHM 帧之前标记，供硬取消定位。
+            self.progress.in_flight_symbol = Some(crate::symbol::code_of(&symbol).to_string());
+
             // 1) 先发布 SHM 帧（fail-open：失败只计数，不中止 cycle）。
             let quote_result =
                 self.publisher
@@ -294,6 +424,7 @@ impl Pipeline {
             self.aggregator = candidate_aggregator;
             self.serials.commit(&symbol, day, serial);
             self.volumes.commit(&symbol, day, cumulative);
+            self.progress.symbols_committed += 1;
 
             // 3) 再写 PG 事务；失败记 db_failed 并继续其它标的/下一 cycle，不补造缺行。
             if let Err(err) = self
@@ -308,6 +439,8 @@ impl Pipeline {
                     "PG 写入失败（帧已发布，不阻塞后续）"
                 );
             }
+            self.progress.symbols_done += 1;
+            self.progress.in_flight_symbol = None;
 
             stats.quotes += 1;
             stats.ticks += 1;
@@ -315,6 +448,8 @@ impl Pipeline {
             stats.snapshots += usize::from(snapshot.is_some());
         }
 
+        self.progress.phase = CyclePhase::Idle;
+        self.progress.in_flight_symbol = None;
         Ok(stats)
     }
 

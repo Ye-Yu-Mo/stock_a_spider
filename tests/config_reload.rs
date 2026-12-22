@@ -42,6 +42,7 @@ const ENV_KEYS: &[&str] = &[
     "SPIDER_SHM_ROOT",
     "SPIDER_SHM_SLOT_COUNT",
     "SPIDER_SHM_SLOT_SIZE",
+    "SPIDER_METRICS_PATH",
 ];
 
 fn env_lock() -> MutexGuard<'static, ()> {
@@ -612,14 +613,11 @@ fn legacy_push_and_metrics_paths_removed_and_release_docs_updated() {
     let _env = EnvGuard::clear();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
-    // 旧 WS 推送 / metrics 源码与测试已移除，lib 不再导出对应模块。
+    // 旧 WS 推送源码与测试已移除，lib 不再导出 push。
+    // 注：M8 起新增 `src/metrics.rs` 用于 cycle 指标文件（与已移除的旧 WS MetricsServer 无关）。
     assert!(
         !root.join("src/push.rs").exists(),
         "src/push.rs must be removed"
-    );
-    assert!(
-        !root.join("src/metrics.rs").exists(),
-        "src/metrics.rs must be removed"
     );
     assert!(
         !root.join("tests/push_integration.rs").exists(),
@@ -631,10 +629,6 @@ fn legacy_push_and_metrics_paths_removed_and_release_docs_updated() {
     );
     let lib_rs = fs::read_to_string(root.join("src/lib.rs")).expect("read src/lib.rs");
     assert!(!lib_rs.contains("pub mod push"), "lib must not export push");
-    assert!(
-        !lib_rs.contains("pub mod metrics"),
-        "lib must not export metrics"
-    );
     let main_rs = fs::read_to_string(root.join("src/main.rs")).expect("read src/main.rs");
     assert!(
         main_rs.contains("Publisher::new"),

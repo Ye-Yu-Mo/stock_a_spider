@@ -119,6 +119,9 @@ SELECT count(*) FROM (
 # 超时 / PG 写失败诊断（WARN 级，grep ERROR 抓不到）
 grep -c 'cycle 超时' /home/jas/apps/stock_a_spider/spider.log
 grep -n 'cycle 超时' /home/jas/apps/stock_a_spider/spider.log | tail -10
+# M8 Part A 起：超时结构化字段 + 进程累计指标文件（cycle_metrics.json，默认在启动 cwd；config `metrics_path` 可改）
+cat /home/jas/apps/stock_a_spider/cycle_metrics.json
+grep 'cycle 超时' /home/jas/apps/stock_a_spider/spider.log | grep -oE 'phase=[a-z]+|cooperative=(true|false)|elapsed_ms=[0-9]+|symbols_total=[0-9]+|symbols_committed=[0-9]+|symbols_done=[0-9]+|symbols_dropped=[0-9]+|pg_rows_dropped=[0-9]+|expected_serial_gaps=[0-9]+|inflight_symbol=[A-Za-z0-9]*' | tail -40
 grep -c 'PG 写入失败' /home/jas/apps/stock_a_spider/spider.log
 grep -o 'db_failed=[0-9]*' /home/jas/apps/stock_a_spider/spider.log | sort | uniq -c | tail -10
 # 若 serial_gaps>0，列出缺口明细（应见单 code 单 serial 缺口分散）
@@ -165,12 +168,18 @@ ORDER BY code LIMIT 3;"
 - `quotes`：`code=200`；`max(ts)` 在 06:58–07:05 UTC 区间；两采样不变。
 - `klines`（当日）：`period` 含 `1m`/`5m`/`1d`，**每个 period `count(DISTINCT code)=200`**；行数参考 12-15
   （1m 47,240；5m 9,626；1d 200），记录实际值；两采样行数不变（finalize 完成）；`1d` 行数=200 且 OHLCV/amount 非空；
-- `serial` 缺口行数：预期 0。若 >0：**不得直接放行**，用上面的诊断归类：
-  - 若 `PG 写入失败`/`db_failed`>0 → PG 写失败 fail-open（按设计缺行不补造，记录失败次数/原因）；
-  - 若 `cycle 超时`>0 且缺口为「单 code 缺 1 serial、时间分散」→ `cycle_timeout` 中途取消的部分 cycle 缺陷
-    （2026-12-16 首日实测：278 次超时、31 条 gap；记录为已知问题并开后续修复，不判值损坏/不回滚）；
-  - 其余未解释缺口 → 硬门失败，保留输出回报 main/plan。
-  - 同时记录 `SHM quote/tick write_count − PG ticks 计数` 差值（与缺口数对照）与 klines 每 code 覆盖分布。
+- `serial` 缺口行数：预期 0。若 >0：**不得直接放行**，用上面的诊断归类（M8 口径，2026-12-22 更新）：
+  - **可解释 ① cycle_timeout**：`cycle_metrics.json`（`schema=1`）中 `expected_serial_gaps`（累计）≥ 缺口行数，
+    且 `last_timeout`（`phase`/`cooperative`/`inflight_symbol`/`pg_rows_dropped`）或 `spider.log` 中对应时间的
+    `cycle 超时` 结构化字段能对上缺口：**单 code 缺 1 serial、时间分散、code/时间与 `inflight_symbol`/超时日志一致**
+    （机制：persist 阶段硬取消，在途标的已发 SHM 帧并推进 serial、PG 事务被取消；不补造/不重放/不双写）。
+    协作停止（`cooperative=true`）停在标的边界，**不应产生 gap**；若 `cooperative=true` 却出现 gap → 未解释。
+    （2026-12-16 首日基线：278 次超时、31 条 gap；M8 之后复核按新指标字段对照，不再只 grep 一条 WARN。）
+  - **可解释 ② PG 写失败 fail-open**：`PG 写入失败` 日志 / `db_failed>0`（按设计缺行不补造，记录失败次数/原因）。
+  - 其余（未解释 gap、gap 数 > `expected_serial_gaps`、值损坏/OHLC 异常）→ **硬门失败**，保留输出回报 main/plan。
+  - 若 `cycle_metrics.json` 缺失或 `schema≠1`：记为诊断缺口（不直接 FAIL，但须说明无法用指标解释 gap 时按未解释处理）。
+  - 同时记录 `SHM quote/tick write_count − PG ticks 计数` 差值（与缺口数对照）、`cycles_timeout/cycles_total` 超时率、
+    `timeouts_fetch` vs `timeouts_persist`、与 klines 每 code 覆盖分布。
 - OHLC 非法行数 = 0；`quotes` 内外盘 `nonzero_gap` 记录（预期非零 = 已知源差异，不判失败；
   若 `nonzero_gap=0` 也记录）。
 - 下游只读：`curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8501/api/v1/meta` = 200；

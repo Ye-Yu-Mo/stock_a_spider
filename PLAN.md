@@ -1,11 +1,12 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.7，2026-12-16**，`plan@stock_a_spider` 更新；v0.7：Track C（D101–D103）M4–M7 完成切换并验收
+> 状态：**v0.8，2026-12-22**，`plan@stock_a_spider` 更新；v0.8：M8 展开（Part A：T1 可观测 + T3 取消语义
+> + T4 验收口径，12:00 前可合；Part B：T2 调优实测 / T5 可选留第二批）。v0.7：Track C（D101–D103）M4–M7 完成切换并验收
 > （W1/W1b/W2 通过，`docs/a-online-activation.md`），已知 `cycle_timeout` 缺陷立后续 M8（今天不改）；
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.7
+> 版本：v0.8
 > 程序阶段：`P3`
 > 事实来源：2026-12-04 UTC 对 leaf `/home/jas/apps/stock_a_spider` 的只读核对、本地
 > `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查；2026-12-15 Track C 为仓内代码/文档 +
@@ -372,6 +373,21 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    或 PG 写失败 fail-open；未解释 gap / 值损坏 / OHLC 异常仍硬门失败。
 5. **可选评估**：M7 recorder 首日 2,621 parts / 98.4 MB 的小文件数量（flush_secs/分片参数，热更新）是否调整（可另列）。
 
+#### 设计决定（v0.8，2026-12-22 展开 Part A）
+
+- **可取消安全进度**：`Pipeline` 直接持有 `CyclePhase`/`CycleProgress`（fetch → persist → Idle，in_flight_symbol、
+  symbols_committed/symbols_done），硬取消 drop future 后仍可读；抽成公开类型 + `CycleProgress::timeout_report`。
+- **结构化日志 + 指标文件**：每次超时一条 `cycle 超时` WARN（`phase`/`cooperative`/`elapsed_ms`/`symbols_*`/
+  `pg_rows_dropped`/`expected_serial_gaps`/`inflight_symbol`/`timeouts_total`）；每轮结束原子写
+  `metrics_path`（默认 `cycle_metrics.json`，D25 可配置/环境变量/热更新，空串禁用，写失败 fail-open）。
+- **取消语义：保留 gap + 计数 + 定位 in-flight + 不补造**，不改变 M6「SHM → 内存 serial → PG」顺序。
+  新增**协作停止** `run_cycle_until(now_ms, deadline)`：逐标的循环顶部检查 deadline，到期在**标的边界**停
+  （不发帧/不提交 serial/不写 PG，`timeout_stopped=true`、`symbols_skipped`），常规超时因此 0 gap；
+  `tokio::time::timeout` 保留为硬取消兜底：fetch 阶段 0 gap；persist 在途 1 code 缺 1 serial（PG 缺行），
+  由日志/指标解释，不重放不双写。`run_cycle(now_ms)` 签名与语义不变（= deadline None）。
+- **不改默认运行参数**（`cycle_timeout_ms=4000`、`source_timeout_ms=800`）；T2 调优需 ops 诊断 + user 批准，
+  T5 可选，均列 Part B 第二批。契约细节见 `TODO-M8.md` §2。
+
 #### 不做
 
 - 不改 broker/THS/EC/真钱参数；不改 PG schema；不扩 watchlist；不引入新外部拉取点/新入站端口；
@@ -383,6 +399,10 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
   一个交易时段实测验证超时计数、丢弃量、gap 数与日志/指标一致；配置热更新/非法值保留旧值有测试。
 - 文档同步（frame-contract / activation / close-checklist / README/CHANGELOG）；`scope_check(M8)` PASS；证据入 `docs/evidence/M8.jsonl`。
 - 详细 TODO 见 `TODO-M8.md`（排期开工前由 plan 展开/签核）。
+- **分批与验收（2026-12-22）**：Part A（T1 结构化日志+`cycle_metrics.json`、T3 协作停止/保留 gap 语义、
+  T4 验收口径 + 测试/文档）已 red→green→verify 通过并验收；**Part B（T2 预算/耗时调优与交易时段实测、
+  T5 recorder 分片评估可选）转后续 M9 第二批**（依赖 ops 只读诊断 + user 批准预算变更，默认 4000/800ms 未改）。
+  Cargo 版本保持 0.7.0（冻结测试断言），CHANGELOG/README 以「M8 Part A（基于 0.7.0）」说明，不 bump。
 
 ---
 
@@ -439,3 +459,5 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.5 | 2026-12-15 | Track C（D101–D103）：M4–M7 立项；只读盘点 + 单源/SHM/统一帧契约提案（`docs/a-online-*.md`）；待签核 |
 | v0.6 | 2026-12-15 | Track C M4 签核 + M5/M6/M7 实现验收合并（v0.7.0：统一帧/SHM、单 fetcher 单写 PG、5 档录制 + runbook）；收尾 ops 切换/回滚清单 |
 | v0.7 | 2026-12-16 | Track C 切换完成验收（W1/W1b/W2 通过、已知源差异 f6≠f7+f8 口径）；M8 立项（cycle_timeout 指标化/调优、SHM-serial/PG 语义、serial gap 验收口径；今天不改） |
+| v0.8 | 2026-12-22 | M8 展开（Part A：T1 结构化日志+`cycle_metrics.json`、T3 协作停止+保留 gap 语义、T4 验收口径；Part B：T2 调优实测/T5 可选第二批）；不改默认运行参数 |
+| v0.9 | 2026-12-22 | M8 Part A 验收通过（T1/T3/T4 + 测试/文档，证据 `docs/evidence/M8.jsonl`）；Part B（T2 调优实测/T5 可选）转后续 M9 第二批；Cargo 版本保持 0.7.0 未 bump |

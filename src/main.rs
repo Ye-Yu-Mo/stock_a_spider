@@ -1,11 +1,13 @@
 //! `stock_a_spider` 二进制入口：配置 → DB → 三源 failover → 聚合 → 统一帧 SHM + PG 单写 → 主循环。
 
 use chrono::{FixedOffset, NaiveDate, TimeZone};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use stock_a_spider::config::Config;
 use stock_a_spider::db::Db;
-use stock_a_spider::pipeline::Pipeline;
+use stock_a_spider::metrics::{CycleMetrics, TimeoutMetrics};
+use stock_a_spider::pipeline::{Pipeline, TimeoutReport};
 use stock_a_spider::publisher::Publisher;
 use stock_a_spider::scheduler::{LoopAction, TradingSession, cn_now};
 use stock_a_spider::source::{EastmoneySource, FallbackChain, SinaSource, TencentSource};
@@ -23,6 +25,25 @@ fn config_mtime(path: &str) -> Option<SystemTime> {
     std::fs::metadata(path)
         .ok()
         .and_then(|metadata| metadata.modified().ok())
+}
+
+fn log_cycle_timeout(report: &TimeoutReport, timeouts_total: u64) {
+    tracing::warn!(
+        kind = "cycle_timeout",
+        phase = TimeoutMetrics::phase_str(report.phase),
+        cooperative = report.cooperative,
+        cycle_timeout_ms = report.cycle_timeout_ms,
+        elapsed_ms = report.elapsed_ms,
+        symbols_total = report.symbols_total,
+        symbols_committed = report.symbols_committed,
+        symbols_done = report.symbols_done,
+        symbols_dropped = report.symbols_dropped,
+        pg_rows_dropped = report.pg_rows_dropped,
+        expected_serial_gaps = report.expected_serial_gaps,
+        inflight_symbol = report.inflight_symbol.as_deref().unwrap_or(""),
+        timeouts_total = timeouts_total,
+        "cycle 超时，跳过本周期"
+    );
 }
 
 #[tokio::main]
@@ -43,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cycle_timeout_ms = config.cycle_timeout_ms,
         shm_enabled = config.shm.enabled,
         shm_root = %config.shm.root.display(),
+        metrics_path = %config.metrics_path,
         legacy_retention_enabled = config.legacy_retention_enabled,
         "加载配置"
     );
@@ -82,6 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     pipeline.seed().await?;
     tracing::info!("spider 管道启动完成");
 
+    let mut metrics = CycleMetrics::new(chrono::Utc::now().timestamp_millis());
     let mut session = TradingSession::default();
     // 全 stale 限频：节假日会持续全 stale，不能每秒刷日志。
     let mut stale_streak: u32 = 0;
@@ -115,10 +138,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let now = cn_now();
         match session.next_action(now, &config.trading_hours, &config.holidays) {
             LoopAction::RunCycle => {
-                let cycle_timeout = Duration::from_millis(config.cycle_timeout_ms);
+                let cycle_timeout_ms = config.cycle_timeout_ms;
+                let cycle_timeout = Duration::from_millis(cycle_timeout_ms);
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                match tokio::time::timeout(cycle_timeout, pipeline.run_cycle(now_ms)).await {
+                let cycle_started = tokio::time::Instant::now();
+                let deadline = cycle_started + cycle_timeout;
+                match tokio::time::timeout(
+                    cycle_timeout,
+                    pipeline.run_cycle_until(now_ms, Some(deadline)),
+                )
+                .await
+                {
                     Ok(Ok(stats)) => {
+                        metrics.record_cycle_ok(now_ms);
                         tracing::info!(
                             quotes = stats.quotes,
                             ticks = stats.ticks,
@@ -130,8 +162,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             shm_errors = stats.shm_errors,
                             db_failed = stats.db_failed,
                             fallback_symbols = stats.fallback_symbols,
+                            timeout_stopped = stats.timeout_stopped,
+                            symbols_skipped = stats.symbols_skipped,
                             "cycle 完成"
                         );
+                        if stats.timeout_stopped {
+                            let elapsed_ms = cycle_started.elapsed().as_millis() as u64;
+                            let report = pipeline.progress().timeout_report(
+                                cycle_timeout_ms,
+                                elapsed_ms,
+                                true,
+                            );
+                            metrics.record_timeout(now_ms, &report);
+                            log_cycle_timeout(&report, metrics.cycles_timeout);
+                        }
                         let all_stale = stats.quotes == 0 && stats.stale > 0;
                         if all_stale {
                             stale_streak = stale_streak.saturating_add(1);
@@ -152,14 +196,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     Ok(Err(err)) => {
+                        metrics.record_cycle_failed(now_ms);
                         tracing::warn!(error = %err, "cycle 失败，跳过本周期");
                     }
                     Err(_) => {
-                        tracing::warn!(
-                            cycle_timeout_ms = config.cycle_timeout_ms,
-                            "cycle 超时，跳过本周期"
-                        );
+                        let elapsed_ms = cycle_started.elapsed().as_millis() as u64;
+                        let report =
+                            pipeline
+                                .progress()
+                                .timeout_report(cycle_timeout_ms, elapsed_ms, false);
+                        metrics.record_timeout(now_ms, &report);
+                        log_cycle_timeout(&report, metrics.cycles_timeout);
                     }
+                }
+                if !config.metrics_path.is_empty()
+                    && let Err(err) = metrics.write_atomic(Path::new(&config.metrics_path))
+                {
+                    tracing::warn!(
+                        error = %err,
+                        path = %config.metrics_path,
+                        "指标文件写入失败（fail-open）"
+                    );
                 }
                 tokio::time::sleep(poll_interval).await;
             }

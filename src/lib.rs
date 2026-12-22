@@ -10,6 +10,7 @@ pub mod config;
 pub mod db;
 pub mod frame;
 pub mod kline;
+pub mod metrics;
 pub mod pipeline;
 pub mod publisher;
 pub mod scheduler;

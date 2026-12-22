@@ -130,6 +130,8 @@ pub struct Config {
     pub keep_ticks_days: u32,
     /// 已弃用（仅 `legacy_retention_enabled=true` 时用于旧行为）。
     pub keep_klines_days: u32,
+    /// cycle 指标文件路径（默认 `cycle_metrics.json`，相对工作目录）；空串=禁用。
+    pub metrics_path: String,
 }
 
 impl Default for Config {
@@ -150,6 +152,7 @@ impl Default for Config {
             legacy_retention_enabled: false,
             keep_ticks_days: 30,
             keep_klines_days: 365,
+            metrics_path: "cycle_metrics.json".into(),
         }
     }
 }
@@ -212,6 +215,7 @@ impl Config {
         self.holidays = new.holidays;
         self.shm.enabled = new.shm.enabled;
         self.legacy_retention_enabled = new.legacy_retention_enabled;
+        self.metrics_path = new.metrics_path;
         Ok(())
     }
 
@@ -298,6 +302,9 @@ impl Config {
             self.shm.slot_size = v
                 .parse()
                 .map_err(|e| ConfigError::Env(format!("SPIDER_SHM_SLOT_SIZE 非法: {e}")))?;
+        }
+        if let Ok(v) = env::var("SPIDER_METRICS_PATH") {
+            self.metrics_path = v;
         }
         Ok(())
     }

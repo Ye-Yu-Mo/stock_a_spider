@@ -183,6 +183,15 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
   （保持现有幂等事务；PG 失败只记错误/指标、不阻塞帧分发与下轮；PG 恢复后缺行可由日导出口径记录，不补造）。
   - 注：若要求 PG 与 SHM 严格一致，可在 PG 写入失败时按帧 payload 重放（幂等主键），不另设第二拉取点；
     具体错误处理写入 TODO-M6。
+- **超时取消语义（M8，2026-12-22，不改已签核字段号/语义）**：
+  - 单写者每 cycle 在 `cycle_timeout_ms` 预算内运行；**协作停止**：逐标的循环顶部（发帧之前）检查 deadline，
+    到期停在标的边界（剩余标的不发帧、不推进 serial、不写 PG）→ SHM/serial/PG 一致，0 gap。
+  - **硬取消兜底**（`tokio::time::timeout` drop future）：fetch 阶段取消 → 整轮无帧无 serial 无 PG（0 gap）；
+    persist 阶段取消在途标的（已发 SHM 帧 + 已提交内存 serial，PG 事务被取消）→ 该 code 在 PG 缺 1 行（1 个 serial gap），
+    **不补造、不重放、不双写**；SHM 视角 serial 连续（消费者以 SHM 为准）。
+  - 可观测：每次超时一条 `cycle 超时` 结构化 WARN（`phase`/`cooperative`/`elapsed_ms`/`symbols_total`/`symbols_committed`/
+    `symbols_done`/`symbols_dropped`/`pg_rows_dropped`/`expected_serial_gaps`/`inflight_symbol`/`timeouts_total`）+
+    原子写指标文件 `cycle_metrics.json`（`metrics_path`，schema=1）；验收归见 `a-online-s2-close-checklist.md` §1.3。
 - 旧线保留：旧二进制 `stock_a_spider.backup-<日期>` + 旧 `config.toml` 保留约 1 周；旧二进制能读同一 PG schema
   （表结构不变）并忽略未知 `[shm]` 配置节（serde 默认忽略未知字段，实施时测试锁定），回滚只需停新起旧。
 - 停旧路径：M6 起移除 WS `push` 空转（`ws://127.0.0.1:8080/ws`）与 spider 内部 retention（30d/365d）；

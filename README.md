@@ -39,7 +39,7 @@ SHM 供下游低延迟消费，并在同进程单写 PostgreSQL 7 天热库。
 | 实时落库 | `ticks`（轮询样本序列）/ `quotes`（最新快照）/ `klines`（实时聚合），幂等键；单标的一轮写入使用数据库事务 |
 | kline 聚合 | 按 `Period`（1m/5m/…/1d）从快照累计量差分聚合，重启从已落库 bar seed 无缝续接 |
 | SHM 统一帧发布 | Quote(6)/Tick(7)/Bar(8) 43B 信封 + protobuf，`/dev/shm/trade-cn/trade-cn-{quote,tick,bar}.shm`；seq/serial/finalized/fallback 按契约；`symbols_sha` 写入 header |
-| 配置热更新 | 按 mtime 重读 `config.toml`；安全参数（`poll_interval_secs`/`cycle_timeout_ms`/`holidays`/`shm.enabled`/`legacy_retention_enabled`）下轮生效，结构性参数保留旧值；非法整体保留旧值 |
+| 配置热更新 | 按 mtime 重读 `config.toml`；安全参数（`poll_interval_secs`/`cycle_timeout_ms`/`holidays`/`shm.enabled`/`legacy_retention_enabled`/`metrics_path`）下轮生效，结构性参数保留旧值；非法整体保留旧值 |
 | 交易时段调度 | 东八区交易时段轮询，节假日排除（`holidays` 配置），非交易时段待机 + 每日收盘 finalize；失败任务可重试 |
 
 ## 快速开始
@@ -71,6 +71,7 @@ cp config.toml.example config.toml
 | `SPIDER_SHM_ROOT` | `shm.root` |
 | `SPIDER_SHM_SLOT_COUNT` | `shm.slot_count` |
 | `SPIDER_SHM_SLOT_SIZE` | `shm.slot_size` |
+| `SPIDER_METRICS_PATH` | `metrics_path`（空串禁用指标文件写） |
 
 旧 WS 推送环境变量（`SPIDER_WS_URL` / `SPIDER_PUSH_QUEUE_CAPACITY` / `SPIDER_PUSH_METRICS_BIND`）
 已不再解析（即使值非法也不影响启动）；旧配置中的 `[push]` 节被 serde 忽略，旧配置可直接加载。
@@ -239,6 +240,7 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
 | `[shm].root` | 平台缺省 `/dev/shm/trade-cn` 或 `$TMPDIR/trade-cn` | SHM 根目录（结构性，需重启） |
 | `[shm].slot_count` | `4096` | 每 kind 槽数，必须为 2 的幂（结构性，需重启） |
 | `[shm].slot_size` | `2048` | 每槽帧数据区字节数，最小 64（结构性，需重启） |
+| `metrics_path` | `cycle_metrics.json` | M8 cycle/超时指标文件（相对工作目录，空串禁用，热更新安全参数，写失败 fail-open） |
 
 ### 超时与降级
 
@@ -246,6 +248,16 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
   记录到源健康计数并继续下一源，不会被整轮取消。
 - **cycle 预算**：`cycle_timeout_ms`（默认 4000ms）覆盖"三源依次尝试 + 200 只落库"；
   必须 ≥ 3 × 源预算，启动时校验，不满足直接拒绝启动。
+- **协作停止与硬取消（M8 Part A）**：`run_cycle_until(now_ms, Some(deadline))` 在逐标的循环
+  顶部（发帧前）检查 deadline → 协作停止（标的边界，剩余标的 `symbols_skipped`，SHM/serial/PG
+  一致，0 gap）；`tokio::time::timeout` 保留为硬取消兜底：fetch 阶段取消 0 gap，persist 阶段在途
+  标的已发 SHM/提交 serial 而 PG 事务被取消 → 恰好 1 个 serial gap（`pg_rows_dropped=1`，
+  `inflight_symbol` 标明 code，不补造/不重放/不双写）。
+- **超时可观测**：每轮结束原子写 `metrics_path`（默认 `cycle_metrics.json`，schema=1：累计
+  `cycles_total/ok/failed/timeout`、`timeouts_fetch/persist`、`cooperative_stops/hard_cancels`、
+  `expected_serial_gaps`、`last_timeout`）；`cycle 超时，跳过本周期` 结构化 WARN 带
+  `kind="cycle_timeout"`、`phase`、`cooperative`、`elapsed_ms`、`symbols_*`、`pg_rows_dropped`、
+  `expected_serial_gaps`、`inflight_symbol`、`timeouts_total` 等字段（协作停止也记一次超时）。
 - **降级顺序**：腾讯 → 新浪 → 东财。腾讯/新浪批量实测 0.16–0.24s，800ms 有 3–4 倍余量。
 - **东财限制**：批量是 200 只串行单请求（F8），800ms 内跑不完，实际只能快速失败，
   不能当作可用的第三源；是否并发化留到 M3 评估（不单独立项）。
@@ -258,7 +270,8 @@ docker exec stock_a_spider_pg psql -U postgres -d stock_a_spider \
   （append-only u16 interned，`symbols_sha` = 文件 SHA-256 前 8 字节写入三个 ring header）。
 - 每 cycle 日志输出 `frames_quote/frames_tick/frames_bar/shm_errors/db_failed/fallback_symbols`；
   SHM 写失败或超长帧 fail-open（`dropped` 计入 header），不阻塞 PG。
-- 旧 WS 推送（`src/push.rs`）与 metrics（`src/metrics.rs`）已移除；运行期不再打开入站端口或连接 webserver。
+- 旧 WS 推送（`src/push.rs`）与旧 WS metrics（`MetricsServer`）已移除；运行期不再打开入站端口或连接 webserver。
+  M8 起 `src/metrics.rs` 为新模块：仅写本地 `cycle_metrics.json`（`metrics_path`，空串禁用），与旧 WS metrics 无关。
 - 回滚：`[shm].enabled = false` 可关闭 SHM 发布只保留 PG 单写（软件级）；完整回滚换回旧二进制 + 旧配置即可，
   旧二进制会忽略未知的 `[shm]` 配置节（PG schema 不变）。
 
@@ -291,7 +304,8 @@ src/
 ├── symbol_table.rs    # trade-cn-symbols.json v1（interned u16 符号表）
 ├── kline.rs           # kline 聚合器
 ├── publisher.rs       # M6 SHM 发布器（符号表合并/统一帧编码/seq/finalized 追踪）
-├── pipeline.rs        # 拉取 → 发 SHM 帧 → 落库 → 聚合 主管道
+├── metrics.rs         # M8 cycle 指标文件（累计计数 + last_timeout，原子写）
+├── pipeline.rs        # 拉取 → 发 SHM 帧 → 落库 → 聚合 主管道（含进度/协作停止）
 ├── scheduler.rs       # 交易时段调度
 └── main.rs            # 二进制入口
 ```
@@ -306,7 +320,7 @@ python3 -m unittest discover -s tests/python -p 'test_*.py' -v
 ```
 
 > 需 PostgreSQL 的集成测试（`tests/db_integration.rs`、`tests/pipeline_integration.rs`、
-> `tests/shm_publish_integration.rs` 的 PG 用例）默认 `#[ignore]`，运行时必须通过 `TEST_DATABASE_URL`
+> `tests/shm_publish_integration.rs`、`tests/cycle_timeout.rs` 的 PG 用例）默认 `#[ignore]`，运行时必须通过 `TEST_DATABASE_URL`
 > 指向可丢弃的测试数据库；不会回退到 `DATABASE_URL` 或生产默认 DSN：
 >
 > ```bash
@@ -316,7 +330,23 @@ python3 -m unittest discover -s tests/python -p 'test_*.py' -v
 >   cargo test --locked --test pipeline_integration -- --ignored
 > TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
 >   cargo test --locked --test shm_publish_integration -- --ignored
+> TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/stock_a_spider_test \
+>   cargo test --locked --test cycle_timeout -- --ignored
 > ```
+
+## M8 Part A 说明（基于 0.7.0，未 bump 版本）
+
+- **超时可观测**：`src/metrics.rs` 新增 `METRICS_SCHEMA=1`、`CycleMetrics`、`TimeoutMetrics`、
+  `write_atomic`（同目录 `.tmp` + rename）；`Config.metrics_path` 默认 `cycle_metrics.json`，
+  环境变量 `SPIDER_METRICS_PATH` 覆盖，空串禁用，热更新安全参数；每轮 cycle 结束（ok/失败/
+  超时）原子写，写失败只 warn（fail-open）。
+- **结构化超时日志**：`cycle 超时，跳过本周期` WARN 字段固定为 `kind="cycle_timeout"`、`phase`、
+  `cooperative`、`cycle_timeout_ms`、`elapsed_ms`、`symbols_total/committed/done/dropped`、
+  `pg_rows_dropped`、`expected_serial_gaps`、`inflight_symbol`、`timeouts_total`。
+- **取消语义**：`Pipeline::run_cycle_until(now_ms, deadline)` 协作停止（标的边界 0 gap，
+  `CycleStats.timeout_stopped/symbols_skipped`，`Pipeline::progress()` 可读 `CyclePhase/
+  CycleProgress`）；硬取消保留为兜底，persist 阶段在途标的恰 1 个 serial gap（不补造）。
+  默认运行参数（`cycle_timeout_ms=4000`、`source_timeout_ms=800`）不变。
 
 ## v0.7.0 说明
 

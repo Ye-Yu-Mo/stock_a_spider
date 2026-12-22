@@ -16,6 +16,33 @@
 
 ---
 
+## [Unreleased] — M8 Part A（基于 0.7.0，未 bump 版本）
+
+### Added
+
+- **M8 Part A 超时可观测**：
+  - `src/metrics.rs`：`METRICS_SCHEMA=1`、`TimeoutMetrics`、`CycleMetrics`
+    （`record_cycle_ok/failed/timeout`、`write_atomic` 同目录 `.tmp` + rename）；
+    `cycle_metrics.json` 记录累计 cycle/超时计数、`expected_serial_gaps` 与 `last_timeout`。
+  - `src/config.rs`：新增 `metrics_path`（默认 `cycle_metrics.json`，空串禁用合法，
+    热更新安全参数）；环境变量 `SPIDER_METRICS_PATH` 覆盖。
+  - `src/pipeline.rs`：`CyclePhase`、`CycleProgress`、`TimeoutReport`、`Pipeline::progress()`；
+    `run_cycle_until(now_ms, deadline)` 协作停止（逐标的循环顶部检查 deadline，标的边界
+    0 gap；`CycleStats` 新增 `timeout_stopped/symbols_skipped`；phase 规则
+    Fetch→Persist→Idle；fetch 失败回 Idle；协作停止保持 Persist、in_flight=None）。
+  - `src/main.rs`：使用 `run_cycle_until` + `tokio::time::timeout` 兜底；`cycle 超时，跳过本周期`
+    结构化 WARN（`kind="cycle_timeout"`、`phase`、`cooperative`、`elapsed_ms`、`symbols_*`、
+    `pg_rows_dropped`、`expected_serial_gaps`、`inflight_symbol`、`timeouts_total` 等固定字段）；
+    每轮结束原子写指标文件，失败仅 warn（fail-open）。
+- **取消语义**：硬取消保留为兜底——fetch 阶段取消 0 gap；persist 阶段在途标的已发 SHM 帧、
+  已提交内存 serial 而 PG 事务被取消 → 恰 1 个 serial gap（`inflight_symbol` 定位，不补造/
+  不重放/不双写）；常规超时由协作停止消除 gap。
+- 测试：`tests/cycle_timeout.rs`、`tests/cycle_metrics.rs`；`tests/config_reload.rs` 补充
+  `SPIDER_METRICS_PATH` 隔离并更新旧 metrics 模块断言。
+- 默认运行参数不变（`cycle_timeout_ms=4000`、`source_timeout_ms=800`）。
+
+---
+
 ## [0.7.0] - 2026-12-15
 
 ### Added

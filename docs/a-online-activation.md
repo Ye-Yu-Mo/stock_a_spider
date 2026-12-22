@@ -204,6 +204,10 @@
     ① 超时/部分 cycle 指标化（`cycle_timeout` 计数/取消位置/丢弃行数）与调优（提高 cycle 预算需 D25 热更新+批准，
     或缩短 per-symbol PG 事务耗时）；② 决策超时取消时 serial/SHM 语义（保留 gap 记录 vs 调整顺序）。
     在修复前，验收口径为：serial gap 必须可解释为「单 code 单 serial + cycle 超时日志/无 PG 写入失败」，且不得有值损坏/OHLC 异常。
+  - **M8 进展（2026-12-22，PLAN v0.8）**：M8 分两批——Part A（本轮）实现超时可观测（结构化 `cycle 超时` 字段 +
+    原子写 `cycle_metrics.json`）、取消语义（新增协作停止 `run_cycle_until(deadline)` 在标的边界停 → 常规 0 gap；
+    硬取消兜底语义固化：fetch 0 gap、persist 在途 1 gap 记录 `inflight_symbol` 不补造）与 `s2-close-checklist` 验收口径；
+    Part B（第二批）：T2 预算/事务耗时调优（需 ops 诊断 + user 批准，默认 4000/800ms 不变）、T5 recorder 分片评估（可选）。
 - **W2（archive_daily 日导/归档，09:50 UTC 自动运行，13:35 UTC 只读重跑 `op-mxq65prk` exit=0）：PASS**
   - `archive.log`：`dump ticks 2026-12-10: 807828 行` 等历史后，出现当日
     `dump ticks 2026-12-16: 765034 行 (parquet 765034)`、`klines:1m 48042 (48042)`、`klines:5m 9867 (9867)`；

@@ -220,12 +220,20 @@ ops 只读复核结果；market_data 恢复导出 cron 与 `quotes`/`1d` 口径�
     `market_data` `pg_retention`；设为 true 时保留旧 behavior 供临时回滚/测试。
   - `keep_ticks_days`/`keep_klines_days` 保留解析但已弃用（仅 legacy 开启时生效并 warn）。
   - 热更新安全参数：`poll_interval_secs`、`cycle_timeout_ms`、`holidays`、`shm.enabled`、
-    `legacy_retention_enabled`；结构性参数（`watchlist`/`periods`/`psql`/`shm.root`/
+    `legacy_retention_enabled`（M8 起另加 `metrics_path`，默认 `cycle_metrics.json`，空串禁用，写失败 fail-open；
+    env `SPIDER_METRICS_PATH`）；结构性参数（`watchlist`/`periods`/`psql`/`shm.root`/
     `slot_*`/源 URL/`source_timeout_ms`）保留旧值并 warn「需重启」；解析/校验失败整体保留旧值。
   - 旧 `[push]` 节 / `SPIDER_WS_URL` 等忽略但旧配置可加载。
 - **发布顺序与失败语义**：每 cycle 先发 SHM 帧（writer 错误/超长丢弃 fail-open 计数
   `shm_errors`），帧后提交 serial/volume/aggregator，再写 PG 事务；PG 失败记 `db_failed`
   并继续其它标的/下一 cycle，不丢弃已发布帧、不补造缺行。stale 标的与 source 错误不发帧不写 PG。
+- **cycle_timeout 取消语义（M8 Part A，2026-12-22）**：`run_cycle_until(now_ms, Some(deadline))` 在逐标的
+  循环顶部（发帧前）检查 deadline → **协作停止**（标的边界，剩余标的 `symbols_skipped`，0 gap）；
+  `tokio::time::timeout` 保留为硬取消兜底（fetch 阶段 0 gap；persist 在途 1 个 serial gap，`inflight_symbol` 记录，
+  不补造/不重放/不双写）。结构化 `cycle 超时` WARN + 原子写 `cycle_metrics.json`（`metrics_path`，schema=1：
+  `cycles_total/ok/failed/timeout`、`timeouts_fetch/persist`、`cooperative_stops/hard_cancels`、
+  `expected_serial_gaps`、`last_timeout`）；契约见 `a-online-frame-contract.md` §5、验收归见
+  `a-online-s2-close-checklist.md` §1.3。默认预算不变（4000/800ms；T2 调优留第二批）。
 - **回滚语义**：
   - `shm.enabled = false` 为软件级回滚开关：跳过 SHM 发布且不创建 SHM 文件，保留 PG 单写；
   - 完整回滚：停新进程 → 换回旧二进制 `stock_a_spider.backup-<日期>` + 旧 config → `./start.sh`；
