@@ -4,16 +4,16 @@ tdd: false
 phase: P3
 ---
 
-# TODO-M10: `klines` TW 1m 覆盖/部分索引（ops DDL）+ TW 1m `pg_retention` 清理链路核实
+# TODO-M10: `klines` TW 1m 索引重评（**P2 暂缓**）+ TW 1m `pg_retention` 清理链路核实
 
-> 对应 PLAN：`PLAN.md` § M10（v0.10，2026-12-23 草案）　状态：**草案（待 main/用户/ops 确认后开工）**
-> 决策依据：D173 / Q-root-129（用户已批准 Q-console-030 选项 B：「从根因上解决，不要治标不治本」）；
-> 设计/DDL/EXPLAIN/风险/ops 执行单：`docs/klines-tw-1m-index.md`
-> 执行：`plan@stock_a_spider`（文档/方案）+ `ops@infra`（所有远端只读/DDL/清理，走 `ops_request → 用户批准 → ops_apply`）
-> 边界：**当前只读/方案阶段**；不改 schema、不执行 DDL、不改代码、不部署、不 push；
-> 不改 console 接口字段/超时语义、不加 expected；不改 `retention_days`（7 天）；不改 `migrations/0001_init.sql`。
-> 窗口：P4 高 IO 结束且 ≥13:35 CST（05:35Z）后的低峰；避开 05:55–06:10Z（TW 1m 重建）、07:00Z（A 股 finalize）、
-> 09:40–10:25Z（archive_daily + pg_retention）。
+> 对应 PLAN：`PLAN.md` § M10（v0.11，2026-12-23 草案 v2，按 plan@infra 复核修订）
+> 决策依据：D173 / Q-root-129（用户批准 Q-console-030 选项 B）；复核：`infra/docs/d173-p2-klines-index-review-20261223.md`
+> 设计/实测/分支/ops 执行单：`docs/klines-tw-1m-index.md`
+> 执行：`plan@stock_a_spider`（文档/方案）+ `ops@infra`（所有远端只读/未来 DDL/清理，走 `ops_request → 用户批准 → ops_apply`）
+> 边界：**只读/方案阶段**；**本窗口不执行 P2 `CREATE INDEX`/DDL**；不改 schema、不改 `src/**`/`tests/**`/`Cargo.*`/
+> `config.toml.example`/`migrations/**`；不改 console 接口/超时/加 expected；不改 `retention_days`（7 天）。
+> v2 关键修正：旧「无索引全表扫」撤回（`op-mxzm0mip` 实测 `Index Only Scan using klines_pkey`）；真实 console SQL
+> 未实测；线上 PK 列序疑点（与 0001 矛盾）；Heap Fetches/VM/统计过期；先只读实测，再评估 `VACUUM (ANALYZE)`（非 DDL）。
 
 ### 影响文件
 
@@ -25,34 +25,37 @@ phase: P3
   - `TODO-M10.md`
 
 > 本 M 不改 `src/**`、`tests/**`、`Cargo.toml`、`config.toml.example`、`migrations/**`。
-> （未来若 ops 应用后补幂等 `migrations/` 守卫，另起小项并由 plan 明确范围后再改。）
 
-## 1. 任务（T 编号）
+## 1. 任务（T 编号，v2）
 
-- [ ] **T1（plan，本次已完成草案）**：DDL 草案 + EXPLAIN 对比（现状 PK/idx_klines_ts vs 候选覆盖/部分索引）
-  + 覆盖 vs 部分推荐（推荐部分覆盖 `idx_klines_tw_1m_ts_code` = `(market, period, ts) INCLUDE (code)
-  WHERE market='tw' AND period='1m'`）+ 迁移/回滚/锁/耗时/IO 评估 → `docs/klines-tw-1m-index.md`、
-  `docs/sql/0002_klines_tw_1m_idx.sql`、`docs/sql/0002_klines_tw_1m_idx_rollback.sql`。
-- [ ] **T2（ops，只读 precheck，可先做）**：`docs/klines-tw-1m-index.md` §7.0 的只读 SQL（`pg_indexes`、
-  heap/indexes/total size、reltuples/dead、无长事务）+ §7.1 低峰基线 `EXPLAIN (ANALYZE, BUFFERS)`；
-  同时读 `~/bin/pg_retention_daily.sh` 实际参数与解析 `pg_retention.log` 中最近 `klines:1m:tw` 的
-  `status/skipped_reason/deleted`（§8.1 脚本），回传证据。
-- [ ] **T3（ops，DDL 应用 + 验证）**：`ops_request`（target/command/reason/rollback 指向 §7）获批后在低峰窗口
-  `psql -X -v ON_ERROR_STOP=1 -d "$PG_DSN" -f docs/sql/0002_klines_tw_1m_idx.sql`；验证 `indisvalid=true`、
-  `EXPLAIN` 走 `Index Only Scan using idx_klines_tw_1m_ts_code` 无 Seq Scan、Execution Time 低负载 <0.2 s；
-  `/api/v2/ops` 的 `tw_intraday` row `latest` 非空无超时、下一 selfcheck tick `fresh_tw_intraday` ok。
-  失败则先跑 §7.5 回滚（清 INVALID 残留）再上报。
-- [ ] **T4（ops，TW 1m 保留清理）**：同一低峰窗口先只读
-  `pg_retention.py --tables klines:1m:tw --verify-only --json`；全 `verified` 才按 §8.2 清理
-  （若日志证明每日 timer 已在正常删则只记录；否则 scoped `--apply --tables klines:1m:tw --start … --end …`
-  + 独立 `--status-file`）；复核 `count/min(ts)/max(ts)`。任何 `verify_failed/missing_unit/failed` 停止并上报。
-- [ ] **T5（plan，收口）**：回填执行结果与 after EXPLAIN/耗时证据到 `docs/klines-tw-1m-index.md`；
-  评估受控定期 apply 加固（§8.3，先方案报批）；如需要，另开守卫迁移小项（此时才允许碰 `migrations/`）。
+- [x] **T1（plan，草案 v2 已完成）**：按 plan@infra 复核修订设计文档：撤回旧 EXPLAIN 预测；记录 ops 实测
+  `count(*)+ts>=` → `Index Only Scan using klines_pkey`（rows 72169 / cost 27616.62）；列出 PK 列序疑点、
+  真实 SQL 未实测、Heap Fetches/VM/统计假设；`docs/sql/0002_*` 标注**暂缓/待重评**；分支决策表（§4.3）。
+- [ ] **T2（ops，只读，优先级 1；现在即可）**：执行 `docs/klines-tw-1m-index.md` §7.1：
+  `pg_get_indexdef/indisprimary/indisvalid`（确认真实线上 `klines_pkey` 列序是否 `(market,period,ts[,code])`）、
+  `relpages/reltuples/relallvisible/allvis_frac`、`n_live_tup/n_dead_tup/last_autovacuum/last_autoanalyze/autovacuum_count/autoanalyze_count`、
+  heap/indexes/total 大小、无长事务；回传证据。
+- [ ] **T3（ops，只读，优先级 2；P4 结束低 IO 窗口）**：执行 §7.2 真实 console SQL 与仅 `max(ts)` 的
+  `EXPLAIN (ANALYZE, BUFFERS, TIMING)`（`SET statement_timeout='60s'`），记录计划/Heap Fetches/Buffers/Execution Time。
+- [ ] **T4（分支决策，plan+main/用户）**：按 §4.3 判据：若 `Heap Fetches≈行数` 且随机读大 → 评估独立
+  `ops_request` 的 `VACUUM (ANALYZE) public.klines`（**非 DDL**，低 IO 窗口）后再测；VACUUM 后仍慢 →
+  按真实 PK 重评索引（PK 已 `(market,period,ts[,code])` 且 code 在 PK → 可能无需索引；需补 code →
+  更小 `(ts) INCLUDE (code) WHERE market='tw' AND period='1m'`；仅线上 PK 确为 `(market,code,period,ts)`
+  才重估原 `(market,period,ts) INCLUDE (code)`）；低 IO 已快但高 IO 超时 → IO 争用/查询改写评估
+  （`max(ts)` 拆分、时间窗 count 需 main/console 批准，不改超时/字段/不加 expected）。
+- [ ] **T5（ops，TW 1m 保留清理）**：核实 `~/bin/pg_retention_daily.sh` 实参与日志中最近
+  `table=='klines:1m:tw'` 的 `status/skipped_reason/deleted`（§8.1 只读 parser）；同窗口只读
+  `pg_retention.py --tables klines:1m:tw --verify-only --json`，全 `verified` 才按 §8.2 scoped `--apply`
+  （独立 `--status-file`）；任何 `verify_failed/missing_unit/failed` 停止并上报；不改 7 天。
+- [ ] **T6（plan，收口/重提 DDL 仅在实测支持时）**：回填实测证据与分支结论；如需要索引，按真实 PK 更新
+  `docs/sql/0002_*`（P-min 或 P-full）与回滚，重新提交 docs commit_request + `ops_request → 用户批准 → ops_apply`；
+  失败先 `DROP INDEX CONCURRENTLY IF EXISTS` 清 INVALID 再重试；`migrations/` 守卫另起小项。
 
 ## 验收标准
 
-- [ ] `scope_check(M10)` PASS（仅 docs/PLAN/TODO 文件；无源码/迁移改动）。
-- [ ] ops 证据：索引 `indisvalid=true`、EXPLAIN 对比（before/after 计划与耗时）、`/api/v2/ops` `tw_intraday`
-      非空且无 `psql 查询超过 5 s`、下一 selfcheck tick ok、`klines:1m:tw` retention verify/apply 结果。
-- [ ] 回滚路径已记录且与正向脚本对称（`DROP INDEX CONCURRENTLY IF EXISTS`）。
-- [ ] 若 ops 应用失败/窗口不可用：不改变 schema，保持基线，记录并重新排窗。
+- [ ] 文档/脚本标明 v2 修订与 P2 暂缓；`scope_check(M10)` PASS；未改 schema/未执行 DDL/未跑 cargo。
+- [ ] ops 证据：§7.1 元数据（真实 PK 列序、VM、统计、大小）+ §7.2 真实 SQL 与仅 max(ts) 的 EXPLAIN ANALYZE；
+      按 §4.3 记录分支结论（VACUUM 评估/索引重评/无需索引/改写方案，均待相应批准）。
+- [ ] `klines:1m:tw` retention verify/apply 日志结果记录（失败 fail-closed，不绕过守卫）。
+- [ ] 仅当实测支持且用户批准后，才执行 DDL 并按 §7.4/§7.5 验收：`indisvalid=true`、Index Only Scan +
+      Heap Fetches≈0、低负载 <0.2 s、`/api/v2/ops` `tw_intraday` 非空无超时、下一 selfcheck tick ok。
