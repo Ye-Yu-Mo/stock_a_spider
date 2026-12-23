@@ -1,12 +1,17 @@
-# TW 1m ops 新鲜度：`klines` 索引重评 + 保留清理机制评估（修订 v2，暂缓 CIC）
+# TW 1m ops 新鲜度：`klines` 索引实测定论（P2 撤回/取消）+ 保留清理机制评估
 
-> 状态：**plan 草案 v2（2026-12-23 13:0x CST，按 `plan@infra` 复核意见修订）**；依据 D173 / Q-root-129（用户批准
-> Q-console-030 选项 B）与 `infra/docs/d173-p2-klines-index-review-20261223.md`（root commit 4844035）、
-> ops `op-mxzm0mip-0d93b3`（04:07Z）EXPLAIN 实测。
-> **重要修订**：旧版「缺 `(market,period,ts)` 索引 → 全表顺扫」结论**撤回**；`CREATE INDEX CONCURRENTLY`
-> （P2）**暂缓，本窗口不执行**。先做低 IO 只读实测（真实索引/VM/统计元数据 + console 真实 SQL 的
-> `EXPLAIN (ANALYZE, BUFFERS)`），再与 `VACUUM (ANALYZE)`、查询改写/时间窗对比后决定是否还需要索引及如何设计。
-> **当前只读/方案阶段：未改 schema、未执行 DDL、未删数据。**
+> 状态：**plan 草案 v3（2026-12-23 13:3x CST，实测收口）**；依据 D173 / Q-root-129（用户批准 Q-console-030 选项 B）、
+> `infra/docs/d173-p2-klines-index-review-20261223.md`（root commit 4844035）及 ops 只读实测
+> `op-mxzo3ycv-5ffd4f`（05:12Z）、`op-mxzo4d4l-b0ff65`（05:14Z）。
+> **v3 结论：P2 `CREATE INDEX` 撤回/取消（非暂缓）——不建 CIC、不 `VACUUM`。** 真实 console SQL
+> `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'` 实测
+> **`Index Only Scan using klines_pkey`，`Index Cond: (market='tw') AND (period='1m')`，Execution Time 52.010 ms，
+> Heap Fetches 0，Buffers shared hit=1401**（VM `allvis_frac=0.9741`，autoanalyze 05:01Z 后统计已刷新）。
+> 旧版 v1「缺 `(market,period,ts)` 索引 → 全表顺扫」与 v2「暂缓待实测，可能需 CIC/VACUUM」均已被实测取代。
+> `docs/sql/0002_klines_tw_1m_idx*.sql` 标为**历史草案（未执行、已取消）**，本仓不改 schema、不执行 DDL。
+> 附带留档：`max(ts)` 单查反而较慢（走 `idx_klines_ts` 反向扫 759.767 ms，另作改写评估，不改 console）；
+> TW 1m `pg_retention` 清理链路核实（§8）仍待 ops 日志确认，不受 P2 撤回影响。
+> 关联：`PLAN.md` § M10、`TODO-M10.md`、根仓 `docs/agent-questions.md` Q-root-129、D173。
 
 ---
 
@@ -19,8 +24,8 @@
   ```
   2026-12-23 01:57:55Z 自检 P1：`latest=None`、`detail=psql 查询超过 5 s`；leaf 高 IO（P4/历史下载）下
   实测 >20 s 未返回。
-- 目标（仍成立）：让 `/api/v2/ops` tw_intraday 在低负载稳定低延迟、高 IO 抖动下不超 5 s；
-  同时核实/收口 TW 1m 在线表 7 天保留清理链路。
+- 目标（已达成，见 §4）：确认 `/api/v2/ops` tw_intraday 查询在线上现有索引下 < 100 ms 且无需新索引；
+  同时核实/收口 TW 1m 在线表 7 天保留清理链路（§8）。
 - 非目标：不改查询语义/console 超时/字段、不加 expected；不改 `retention_days`（7 天）；
   不 VACUUM FULL/重写表；不碰 A 股在线写入链路。
 
@@ -32,84 +37,90 @@
 | 物理列 | `market, code, period, ts, open, high, low, close, volume, amount, turnover, pre_close`（有 `period` 列） | `op-mxzix4od` |
 | TW 1m 切片 | `min(ts)=1797296160000`（12-15 00:56Z）→ `max(ts)=1797917400000`（12-22 05:30Z），**155,548 行**（≈6 交易日、~25.9k/日） | `op-mxzix4od` |
 | **ops 基线 EXPLAIN（04:07Z）** | `EXPLAIN SELECT count(*) FROM public.klines WHERE market='tw' AND period='1m' AND ts >= 1797296160000` → `Aggregate (cost=27616.62..27616.63)` → **`Index Only Scan using klines_pkey`** `(cost=0.42..27436.20 rows=72169 width=0)`，`Index Cond: ((market='tw') AND (period='1m') AND (ts >= ...))` | `op-mxzm0mip-0d93b3` |
-| 仓内迁移定义（**参考，与线上矛盾待确认**） | `migrations/0001_init.sql`: `PRIMARY KEY (market, code, period, ts)` + `idx_klines_ts (ts)` | 读码 |
-| console 真实 SQL | `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'`（**无 `ts` 谓词**）；**真实计划尚未实测** | 读码 + plan@infra 复核 |
+| 仓内迁移定义（**与线上一致，已确认**） | `migrations/0001_init.sql` 与线上一致：`PRIMARY KEY (market, code, period, ts)`（`klines_pkey`，158 MB，valid/ready）；`idx_klines_ts (ts)`（34 MB，valid/ready） | `op-mxzo3ycv-5ffd4f`（M1/M2） |
+| 真实 SQL 实测（05:11Z，**已实测**） | `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'` → `Index Only Scan using klines_pkey`，`Index Cond: (market='tw') AND (period='1m')`，rows=155548，**Execution Time 52.010 ms，Heap Fetches 0，Buffers shared hit=1401**；P0 复核（`op-mxzo4d4l`）同计划 52.838 ms；`allvis_frac=0.9741`（relpages 32845/relallvisible 31995），dead=5813，autoanalyze 05:01Z；大小 heap 257 MB / indexes 192 MB / total 448 MB；无建索引进行中（M4b=0） | `op-mxzo3ycv-5ffd4f`、`op-mxzo4d4l-b0ff65` |
 | TW 1m 写入 | `build_tw_intraday_bars.py` 工作日 06:00 UTC 按日 `DELETE`+`INSERT`（≈26k 行/日），并发布 canonical `tw/bars_1m` | 读码 |
 | A 股写入 | `Pipeline` 每轮（≈3.5 s）对 200 只 active/finalized klines `INSERT ... ON CONFLICT DO UPDATE` | 读码 |
 | retention | `klines:1m:tw` 7 天、`verify_existing` fail-closed、batch 10000 | policy |
 
-### 2.1 旧解释撤回与修正后的疑点（plan@infra 复核）
+### 2.1 疑点已实测澄清（v3 定论；v1 旧解释仍为撤回状态）
 
-1. **旧结论「无 `(market,period,ts)` 索引 → 全表顺扫」不成立**：实测 planner 选择了
-   `Index Only Scan using klines_pkey`，`Index Cond` 同时含 `market`、`period`、`ts>=`；旧版 §2.1/§4.1 的
-   「Seq Scan/无索引」预测撤回。
-2. **实测 SQL ≠ console 真实 SQL**：ops baseline 是 `count(*)` + 显式 `ts >=`；console 真实 SQL 是
-   `max(ts), count(DISTINCT code)` 且**无 `ts` 谓词**——真实计划/是否 index-only/是否回表取 `code` 均未实测，
-   是继续评估的第一前置。
-3. **线上 `klines_pkey` 列序与 `migrations/0001.sql` 矛盾**：按迁移定义 `(market, code, period, ts)`，
-   没有 `code` 等值时 planner 不可能把 `period='1m'`、`ts>=` 作为 pkey 的 `Index Cond`；实测能吃下
-   `(market, period, ts>=)` ⇒ 线上 PK 前导列更可能是 `(market, period, ts[, code])`（历史 schema 漂移或另有索引）。
-   **必须先由 ops 只读 `pg_get_indexdef` / `indisprimary` / `indisvalid` 确认**再谈 DDL。
-   - 若线上 PK 已是 `(market, period, ts[, code])` 前缀：TW 1m 在 pkey 中本来连续，新部分索引只省掉其它
-     market/period 的索引页，收益很小；`code` 已在 PK 内时 `count(DISTINCT code)` 也可 index-only（仍受 VM 约束）。
-   - 若线上 PK 确为 `(market, code, period, ts)`：才回到原部分覆盖候选重估。
-4. **名义 Index Only Scan 可能是大量 Heap Fetches**：cost 差额 `27436.20-0.42≈27435.8` / rows 72169
-   ≈ **0.38/行**，形态符合 `relallvisible≈0`（VM 未标全可见）时的回表估计；`rows=72169` 与实际 155,548 差
-   ~2 倍 ⇒ **统计滞后**，行数/代价估计不可靠。**新索引不能单独消除 heap fetches**——VM 属于 heap 表，
-   与用哪个索引无关；不先把 VM 标可见（`VACUUM`），新索引的 Index Only Scan 一样回表。
-5. **慢因排序（假设，待实测）**：① 长期 DELETE+INSERT / 保留删除产生死元组且未 VACUUM → VM 不可见 →
-   随机回表；② P4 高 IO 争用；③ 统计过期；④「缺索引」不是已证实根因。
+1. **旧结论「无 `(market,period,ts)` 索引 → 全表顺扫」不成立**（v1 已撤回）：线上真实 SQL 走
+   `Index Only Scan using klines_pkey`，无 Seq Scan。
+2. **线上 `klines_pkey` 列序已确认 = `(market, code, period, ts)`，与 `migrations/0001.sql` 一致**
+   （`pg_get_indexdef` + `indisprimary=true` + 158 MB）。v2 的「线上列序可能是 `(market,period,ts[,code])`」
+   疑点**排除**：`Index Cond: (market='tw') AND (period='1m')` 是 planner 用 pkey 前导 `market` 限定范围、
+   并在索引元组上过滤 `period`/`ts`（无需新索引）；PK 内的 `code` 使 `count(DISTINCT code)` 也可 index-only。
+3. **真实 SQL 已实测**：`SELECT max(ts), count(DISTINCT code) ... WHERE market='tw' AND period='1m'`
+   （无 `ts` 谓词）→ `Index Only Scan using klines_pkey`，**52.010 ms**，**Heap Fetches 0**，`shared hit=1401`。
+4. **Heap Fetches/VM 疑点已澄清**：VM `allvis_frac=0.9741`（relallvisible 31995 / relpages 32845），
+   autoanalyze 05:01Z 已刷新统计（reltuples 562864；planner `rows=99942` vs 实际 155548 仍有偏差，但计划正确）；
+   dead=5813 可忽略。**不需要 `VACUUM (ANALYZE)` 来救这条查询**。
+5. **慢因回溯**：01:57Z 超时属当时 leaf 高 IO（P4 历史下载）争用 + 可能尚未 autoanalyze 的统计/计划偏差叠加；
+   低 IO 下在现有索引上 52 ms、高 IO 下仍有 5 s 预算 100× 余量前提下观察（若再现超时先看 IO/PSI，而非建索引）。
+6. 附：`max(ts)` 单查反而更慢（走 `idx_klines_ts` Index Scan Backward，`Rows Removed by Filter: 17919`，
+   759.767 ms）——**不建议**把 console 查询拆成 `max(ts)` 单查；如需改写另议（不改接口/超时语义）。
 
-## 3. 候选索引（仅作重评参考，**暂缓执行**）
+## 3. 候选索引（**已撤回/取消——不执行**；仅作历史参考）
 
-| 候选 | DDL | 适用前提（实测后） | 预估大小 | 备注 |
-|---|---|---|---|---|
-| **P-min（若最终仍需索引，优先评估）** | `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_klines_tw_1m_ts_code ON public.klines (ts) INCLUDE (code) WHERE market='tw' AND period='1m';` | 线上 PK 已是 `(market,period,ts)` 前缀但 `code` 不在 PK 内（真实 SQL 无法 index-only）| ~4–6 MB | 最精准匹配真实 SQL；predicate 常量不需要入 key |
-| P-full（原推荐，条件保留） | `... ON public.klines (market, period, ts) INCLUDE (code) WHERE market='tw' AND period='1m';` | 仅当确认线上 PK 确实是 `(market, code, period, ts)` 且需要新索引 | ~7–12 MB | 与批准口径文字一致；比 P-min 多 ~3–4 MB 冗余前缀 |
-| F 全覆盖 | `... ON public.klines (market, period, ts) INCLUDE (code);` | 多 market/period 聚合都需要时另评 | ~30–70 MB | A 股每 cycle upsert 持续维护，写放大高；暂不做 |
-| N 非覆盖部分 | `... (market, period, ts) WHERE market='tw' AND period='1m';` | 不推荐 | ~6–9 MB | `count(DISTINCT code)` 需回表 |
+> **v3 结论：不建 CIC、不 VACUUM。** 现有 `klines_pkey` 已满足真实 SQL（52 ms / Heap Fetches 0）；
+> 以下候选及 `docs/sql/0002_klines_tw_1m_idx*.sql` 仅作历史草案留档（**未执行、已取消**），不是为了未来复用。
+> 若未来出现新证据（例如 TW 1m 行数/保留量显著增长致 >1 s），再按当时实测重开评估，不得直接套用旧脚本。
 
-**任何索引生效前必须先满足**：真实 SQL 的 `Heap Fetches` 低（或先 `VACUUM (ANALYZE)` 后 VM 可见）且实测仍慢；
-见 §4/§7 分支。原 `docs/sql/0002_klines_tw_1m_idx.sql` / rollback **保留为草案（暂缓/待重评）**，本窗口不执行。
+| 候选（历史） | DDL | 结论 | 预估大小 |
+|---|---|---|---|
+| P-min | `CREATE INDEX CONCURRENTLY ... ON public.klines (ts) INCLUDE (code) WHERE market='tw' AND period='1m';` | 取消（无需新索引） | ~4–6 MB |
+| P-full | `... ON public.klines (market, period, ts) INCLUDE (code) WHERE market='tw' AND period='1m';` | 取消（原推荐 v1，已过期） | ~7–12 MB |
+| F 全覆盖 | `... ON public.klines (market, period, ts) INCLUDE (code);` | 不做（写放大） | ~30–70 MB |
+| N 非覆盖部分 | `... (market, period, ts) WHERE market='tw' AND period='1m';` | 取消 | ~6–9 MB |
 
-## 4. EXPLAIN 实测与分支（ops 低 IO 实测；P4 结束 ≈05:00–05:40Z 后）
+## 4. EXPLAIN 实测与最终结论（v3）
 
-### 4.1 已实测（baseline，2026-12-23 04:07Z，`op-mxzm0mip`）
+### 4.1 真实 console SQL 实测（2026-12-23 05:11Z，`op-mxzo3ycv-5ffd4f`，exit 0）
 
 ```text
-EXPLAIN SELECT count(*) FROM public.klines
-WHERE market='tw' AND period='1m' AND ts >= 1797296160000;
--> Aggregate (cost=27616.62..27616.63 rows=1)
-   -> Index Only Scan using klines_pkey (cost=0.42..27436.20 rows=72169 width=0)
-        Index Cond: ((market='tw') AND (period='1m') AND (ts >= '1797296160000'))
+EXPLAIN (ANALYZE, BUFFERS, TIMING)
+SELECT max(ts), count(DISTINCT code) FROM public.klines
+WHERE market = 'tw' AND period = '1m';
+
+Aggregate  (cost=27769.82..27769.83 rows=1 width=16) (actual time=51.953..51.954 rows=1 loops=1)
+  Buffers: shared hit=1401
+  ->  Index Only Scan using klines_pkey on klines
+        (cost=0.42..27270.11 rows=99942 width=14) (actual time=0.049..32.073 rows=155548 loops=1)
+        Index Cond: ((market = 'tw'::text) AND (period = '1m'::text))
+        Heap Fetches: 0
+        Buffers: shared hit=1401
+Planning Time: 0.707 ms
+Execution Time: 52.010 ms
 ```
-（同脚本 `cn 5m ts>=...` 也走 `Index Only Scan using klines_pkey`；该 EXPLAIN 为**纯 EXPLAIN**，未 ANALYZE，
-无 Execution Time/Heap Fetches/Buffers。）
 
-### 4.2 待实测（优先级 1–2，只读）
+- P0 复核（`op-mxzo4d4l-b0ff65`，05:13Z）：同计划 `Index Only Scan using klines_pkey`，Execution Time **52.838 ms**，
+  Heap Fetches 0，`shared hit=1401`（load avg 4.27，PSI some avg10 30.87）；`cn 5m 12-14` 0.086 ms。
+- 元数据（同 ops）：`klines_pkey` = `(market, code, period, ts)` primary/valid/ready **158 MB**；
+  `idx_klines_ts (ts)` **34 MB**；heap **257 MB** / indexes **192 MB** / total **448 MB**；
+  `relpages=32845 reltuples=562864 relallvisible=31995 allvis_frac=0.9741`；live 563659 / dead 5813；
+  `last_autovacuum=2026-12-22 10:51:46Z`、`last_autoanalyze=2026-12-23 05:01:22Z`；
+  `pg_stat_progress_create_index=0`；TW 1m rows 155548 / distinct_code 220。
 
-见 §7.1/§7.2：元数据（真实 `pg_get_indexdef`、`indisprimary`、VM `relallvisible`、`n_dead_tup`、统计时间）
-+ console 真实 SQL 与仅 `max(ts)` 的 `EXPLAIN (ANALYZE, BUFFERS, TIMING)`。
+### 4.2 对照：`max(ts)` 单查（不推荐改写，仅留档）
 
-### 4.3 判据与分支（plan@infra 复核表）
+`SELECT max(ts) FROM klines WHERE market='tw' AND period='1m'` → `Index Scan Backward using idx_klines_ts`
++ `Filter: market/period`（`Rows Removed by Filter: 17919`），Buffers `hit=977 read=637`，**Execution Time 759.767 ms**
+（比组合查询慢 14×）。结论：不要为性能把 console 查询拆成单查；如未来要改查询语义需 main/console 单独批准。
 
-| 实测结果 | 结论/动作 |
-|---|---|
-| 真实 SQL `Heap Fetches` ≈ 行数（> 数万）且 `shared read` 大 | 慢因主要是回表 + IO 争用 → **优先评估 `VACUUM (ANALYZE) public.klines`**（独立 `ops_request`，低 IO 窗口执行，**非 DDL**）后再测；可能 Heap Fetches→0、无需建索引 |
-| VACUUM 后仍 >5 s / Heap Fetches 低但索引页读多 | 再按真实 PK 设计索引（P-min 或 P-full）提交审批并复测 |
-| 真实 SQL 已 <0.5 s（低 IO）但高 IO 下超时 | IO 争用/资源隔离问题（索引解决不了随机回表）；评估查询改写/时间窗或调度避让 |
-| 真实 SQL 走 Index Only Scan 且低 IO <0.2 s、VM/统计正常 | 不需要新索引；只需收口 retention/膨胀与监控 |
+### 4.3 最终结论（v3，取代 v2 分支表）
 
-### 4.4 查询改写/时间窗对比（优先级 4；先方案，需 console 语义/接口批准；不改超时/字段/不加 expected）
+1. **P2 撤回/取消**：不 `CREATE INDEX CONCURRENTLY`；`docs/sql/0002_*` 仅历史留档。
+2. **不 `VACUUM (ANALYZE)`**：VM 已 97.4% 可见、Heap Fetches 0、autoanalyze 05:01Z 已运行，无死元组问题（dead 5813）。
+3. console `tw_intraday` 真实 SQL 在低 IO 下 52 ms（5 s 预算的 ~1%）；无需 console 改写/接口变更。
+4. 01:57Z 超时归因于当时高 IO 争用（与 P4 历史下载重叠），不是缺索引；若再发 P1，先查 leaf IO/PSI 与
+   `pg_stat_activity` 长事务，再决定是否调资源/调度——不回到建索引方案。
+5. 观察项（非行动）：`pg-retention.service` 12-22 10:53Z state `exit 3`（verify_failed=2、migrating=8）属
+   `market_data` 侧（§8），与本仓 P2 无关。
 
-- `max(ts)` 可拆为独立单列查询（索引最右叶子，预期 ms 级）；
-- `count(DISTINCT code)` 可限定最近时间窗（如 `ts >= max(ts)-窗口`；窗口 ≥ 一交易日并覆盖保留 7 天未清边界），
-  或用小表/物化计数；**语义与原全表 `count(DISTINCT code)` 需 main/console 确认**；
-- 若 console 可接受只查 `max(ts)` 判新鲜度、code 覆盖另查，则可能无需新索引。
+## 5. 迁移文件 / 回滚（**历史草案：未执行、P2 撤回后已取消**）
 
-## 5. 迁移文件 / 回滚（草案，暂缓/待重评）
-
-- `docs/sql/0002_klines_tw_1m_idx.sql`（正向草案，**带「暂缓/待重评」标注，本窗口不执行**）：
+- `docs/sql/0002_klines_tw_1m_idx.sql`（历史正向草案，**已标「未执行/已取消」**，不执行）：
   `SET statement_timeout=0; SET lock_timeout='5s'; CREATE INDEX CONCURRENTLY IF NOT EXISTS ...; RESET`；
   必须 `psql -X -v ON_ERROR_STOP=1 -f` 且**不得在事务内**（禁止 `BEGIN/COMMIT`/`--single-transaction`）。
 - `docs/sql/0002_klines_tw_1m_idx_rollback.sql`：`DROP INDEX CONCURRENTLY IF EXISTS public.idx_klines_tw_1m_ts_code;`
@@ -130,12 +141,14 @@ WHERE market='tw' AND period='1m' AND ts >= 1797296160000;
 | Heap fetches / VM | 新索引不改变 VM；`relallvisible≈0` 时仍回表 | 先测真实 `Heap Fetches`；必要时独立 `ops_request` 做 `VACUUM (ANALYZE) public.klines`（低 IO 窗口，非 DDL）后再测 |
 | 统计 | `rows=72169` vs 实际 155,548（~2× 滞后） | `VACUUM (ANALYZE)` 或独立 `ANALYZE` 更新统计后再评估计划 |
 
-**本窗口结论：P2 `CREATE INDEX` 暂缓，不执行；等待 §7.1–7.2 只读实测结果。**
-P3 `pg_retention --apply`（仅 verify 通过且 canonical 完整项）仍按 D173 原方案，与本暂缓不冲突（见 §8）。
+**v3 最终结论：P2 `CREATE INDEX` 撤回/取消，不执行；不 `VACUUM (ANALYZE)`；不改 schema。**
+§7 只读实测已由 ops 完成（`op-mxzo3ycv`/`op-mxzo4d4l`），结果见 §4；P3 `pg_retention --apply`（仅 verify 通过
+且 canonical 完整项）仍按 D173 原方案，与 P2 撤回不冲突（见 §8）。
 
-## 7. 给 ops 的只读实测执行单（替代原 apply 执行单；全部只读，不改任何对象）
+## 7. 给 ops 的只读实测执行单（**已执行完毕，历史留档**）
 
-> 由 `ops@infra` 在低 IO 窗口执行（P4 结束 ≈05:00–05:40Z 后）；plan 不 ssh、不代发。DSN 用
+> **已由 ops 于 05:11–05:14Z 执行**（`op-mxzo3ycv-5ffd4f`、`op-mxzo4d4l-b0ff65`，均 exit 0），结果见 §4；
+> 以下内容仅作留档，不再需要运行。原说明：由 `ops@infra` 在低 IO 窗口执行；plan 不 ssh、不代发。DSN 用
 > `~/.config/market_data/env` 的 `$PG_DSN`（不打印 DSN）；psql 走
 > `docker exec -i stock_a_spider_pg psql -U postgres -d stock_a_spider`。
 
@@ -242,7 +255,7 @@ psql -X -v ON_ERROR_STOP=1 -d "$PG_DSN" -f docs/sql/0002_klines_tw_1m_idx_rollba
   不是日界；`equity_daily` 12-21 canonical 缺；`5m:cn` 12-14 现 PG=0。三者均属 verify fail/保留范围，
   不在本仓修复；`verify-only` 若报 `missing_unit`/`verify_failed` 时按 fail-closed 保留并上报。
 
-### 8.2 同窗口动作（受控，先验证后清理；P3 仍按 D173，与本暂缓不冲突）
+### 8.2 同窗口动作（受控，先验证后清理；P3 仍按 D173，与 P2 撤回不冲突）
 
 1. 只读 verify：`cd /home/jas/apps/market_data && set -a; . "$HOME/.config/market_data/env"; set +a; .venv/bin/python scripts/pg_retention.py --tables klines:1m:tw --verify-only --json`；
    仅当所有过期日（当前 ≤2026-12-15）全部 `verified`、0 `verify_failed/missing_unit/failed` 才进入下一步，否则停止并上报
@@ -265,12 +278,12 @@ psql -X -v ON_ERROR_STOP=1 -d "$PG_DSN" -f docs/sql/0002_klines_tw_1m_idx_rollba
   增长监控（>8 天前 alert）。
 - 若日志显示 12-19 以来 `klines:1m:tw` 一直未删：先查 canonical `tw/bars_1m` 缺口/生产者，再恢复自动删除。
 
-## 9. 待 main / ops 确认事项（修订）
+## 9. 待 main / ops 确认事项（v3）
 
-1. **P2 暂缓**：本窗口不执行 `0002_klines_tw_1m_idx.sql`；等 P4 后低 IO 只读实测。
-2. ops 低 IO 窗口执行 §7.1（修复索引/VM/统计元数据）+ §7.2（真实 SQL EXPLAIN ANALYZE + 仅 max(ts)）。
-3. 按 §4.3 分支决定是否先做独立 `ops_request` 的 `VACUUM (ANALYZE) public.klines`（非 DDL）并复测；
-   只有仍慢才重新提交索引 DDL 审批（并按 §7.3 依真实 PK 选 P-min/P-full）。
-4. P3 `pg_retention` 清理链路：ops 核实 wrapper 实参 + 最近 `klines:1m:tw` 日志；verify-only 通过后按 §8.2 处理；
-   plan@market_data 侧修复（删除 bug/verify 缺口）按其最新结论为准。
-5. 查询改写/时间窗（§4.4）如需推进，另问 main/console（不改超时/字段/不加 expected）。
+1. **P2 撤回/取消**：不建 CIC、不 `VACUUM`、不改 schema；`docs/sql/0002_*` 仅历史留档（已标注未执行/已取消）。
+2. 实测已收口（§4）：真实 SQL 52.010 ms / Heap Fetches 0 / shared hit 1401；无需索引或 VACUUM。
+3. 若未来再出现 `tw_intraday` 超时：先查 leaf IO/PSI 与长事务（01:57Z P1 归因高 IO 争用），不回到建索引。
+4. P3 `pg_retention` 清理链路（§8）仍待 ops 日志核实；`pg-retention.service` 12-22 10:53Z exit 3
+   （verify_failed=2/migrating=8）属 `market_data` 侧（plan@market_data 修复为准），不绕过守卫、不改 7 天。
+5. `max(ts)` 单查改写（759.767 ms，更慢）**不建议**；如未来要改 console 查询语义另走 main/console 批准
+   （不改超时/字段/不加 expected）。
