@@ -1,6 +1,6 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.12，2026-12-23**，`plan@stock_a_spider` 更新；v0.12：D173 P2 实测收口——真实 console SQL
+> 状态：**v0.13，2026-12-23**，`plan@stock_a_spider` 更新；v0.12：D173 P2 实测收口——真实 console SQL
 > `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'` → `Index Only Scan using klines_pkey`，
 > **52.010 ms、Heap Fetches 0、shared hit=1401**（VM allvis 0.9741，autoanalyze 05:01Z；ops `op-mxzo3ycv`/`op-mxzo4d4l`）；
 > 线上 PK 确认 `(market, code, period, ts)`（158 MB）与 0001 一致。**P2 `CREATE INDEX` 撤回/取消（非暂缓）：不建 CIC、不 VACUUM**；
@@ -15,7 +15,10 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.12
+> 版本：v0.13
+> v0.13（2026-12-23 13:4x CST）：新增 M11（CI harness 修复：`.gitignore` 加 `__pycache__/`、`*.pyc`；
+> `ci.yml` Python 步骤加 `PYTHONDONTWRITEBYTECODE=1`/`python3 -B`；macOS duckdb 安装改 venv 或 `actions/setup-python`；
+> 依据 run 50806495597 triage，main 授权；不影响业务代码/参数）。
 > 程序阶段：`P3`
 > 事实来源：2026-12-04 UTC 对 leaf `/home/jas/apps/stock_a_spider` 的只读核对、本地
 > `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查；2026-12-15 Track C 为仓内代码/文档 +
@@ -463,6 +466,43 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 - `klines:1m:tw` retention verify/apply 日志结果记录（失败 fail-closed，不绕过守卫）。
 - 无 schema 改动、无新索引、无 VACUUM 执行。
 
+### M11 — CI harness 修复（`__pycache__` 脏树 + macOS PEP 668 duckdb 安装）
+
+> 2026-12-23 · CI run 50806495597（head `fbe0358`）triage + main 授权（msg-20261223-465511-f1ut）。
+> **范围仅 CI/仓库卫生：不改业务源码、不改运行参数、不部署、不 push。**
+
+#### 背景（只读 triage）
+
+- ubuntu `Test` job 的 `Verify package`（`cargo package --locked`，ci.yml:51）exit 101：前一步
+  `python3 -m unittest discover -s tests/python -p 'test_*.py' -v` 生成 3 个 `__pycache__/*.pyc`
+  （`python/__pycache__/trade_cn_shm.cpython-314.pyc`、`tests/python/__pycache__/test_trade_cn_book_recorder.cpython-314.pyc`、
+  `tests/python/__pycache__/test_trade_cn_shm.cpython-314.pyc`），而 `.gitignore` 仅 `/target`、`/config.toml`
+  → 工作树变脏，`cargo package --locked` 拒打包。
+- macos `Test` job 的 `Install duckdb`（`python3 -m pip install duckdb`，ci.yml:42）exit 1：
+  `error: externally-managed-environment`（PEP 668，Homebrew Python），后续步骤全部 skip。
+- `PostgreSQL integration tests` success；rerun 同一 commit 会复现 → 需新 commit 修复。
+
+#### 目标 / 交付物
+
+1. `.gitignore` 追加 `__pycache__/` 与 `*.pyc`。
+2. `ci.yml`：Python 测试步骤加 `PYTHONDONTWRITEBYTECODE: 1`（或 `python3 -B`）；duckdb 安装改用 venv
+   （`python3 -m venv ...` + `.venv-ci/bin/python -m pip install duckdb`）或 `actions/setup-python`；
+   不使用 `--break-system-packages`；`cargo package --locked` 不改 `--allow-dirty`；ubuntu 与 macos 都要绿。
+3. 本地验证（todo lane）：Python 测试后工作树无残留、干净树 `cargo package --locked` exit 0、`cargo test` 不回归、
+   `ci.yml` YAML 语法检查；证据 `docs/evidence/M11.jsonl`。
+
+#### 不做
+
+- 不改 `src/**`、`tests/**`、`Cargo.*`、`migrations/**`、`config.toml.example`、`release.yml`；不改业务逻辑/依赖版本/运行参数；
+  不 push、不部署。
+
+#### 验收标准
+
+- `.gitignore` 与 `ci.yml` 改动符合上述；本地验证证据入 `docs/evidence/M11.jsonl`；`scope_check(M11)` PASS；
+- commit 经用户/main 批准（CI 绿由用户 push 后新 run 验证）。
+
+---
+
 ---
 
 ## 5. 顺序与依赖
@@ -480,6 +520,8 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 7. **M10（2026-12-23，D173 / Q-root-129 选项 B）**：13:3x CST 实测收口 v3——真实 console SQL 52.010 ms /
    Heap Fetches 0（`Index Only Scan using klines_pkey`，VM allvis 0.9741）；**P2 `CREATE INDEX` 撤回/取消，不建 CIC、不 VACUUM**；
    `docs/sql/0002_*` 标历史未执行；M10 仅余 TW 1m `pg_retention` 清理链路核实。
+8. **M11（2026-12-23）**：CI harness 修复（`__pycache__` 忽略 + Python 不写字节码 + macOS duckdb venv/setup-python）；
+   todo lane 实现 → plan 验收 → commit_request；push 后由新 CI run 验证。
 
 ---
 
@@ -530,5 +572,6 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.8 | 2026-12-22 | M8 展开（Part A：T1 结构化日志+`cycle_metrics.json`、T3 协作停止+保留 gap 语义、T4 验收口径；Part B：T2 调优实测/T5 可选第二批）；不改默认运行参数 |
 | v0.9 | 2026-12-22 | M8 Part A 验收通过（T1/T3/T4 + 测试/文档，证据 `docs/evidence/M8.jsonl`）；Part B（T2 调优实测/T5 可选）转后续 M9 第二批；Cargo 版本保持 0.7.0 未 bump |
 | v0.10 | 2026-12-23 | D173 / Q-root-129 选项 B：新增 M10 草案（`klines` TW 1m 部分覆盖索引 DDL/EXPLAIN/锁 IO 评估 + TW 1m `pg_retention` 清理链路核实；只读/方案，未改 schema；`TODO-M10.md` 草案） |
-| v0.12 | 2026-12-23 | D173 P2 实测收口：真实 console SQL 52.010 ms / Heap Fetches 0 / Index Only Scan klines_pkey（VM allvis 0.9741）；PK 确认 (market,code,period,ts)；**P2 CREATE INDEX 撤回/取消，不 CIC 不 VACUUM**；docs/sql 0002 标历史未执行；M10 v3 |
 | v0.11 | 2026-12-23 | 按 plan@infra 复核修订 M10 v2：撤回无索引 Seq Scan 旧结论（op-mxzm0mip 实测 klines_pkey Index Only Scan）；PK 列序疑点/真实 SQL 未实测/heap fetch+VM+统计过期；**P2 CREATE INDEX 暂缓**，先只读实测元数据+真实 EXPLAIN，再评估 VACUUM (ANALYZE)/索引重评/查询改写；docs/sql 标暂缓 |
+| v0.12 | 2026-12-23 | D173 P2 实测收口：真实 console SQL 52.010 ms / Heap Fetches 0 / Index Only Scan klines_pkey（VM allvis 0.9741）；PK 确认 (market,code,period,ts)；**P2 CREATE INDEX 撤回/取消，不 CIC 不 VACUUM**；docs/sql 0002 标历史未执行；M10 v3 |
+| v0.13 | 2026-12-23 | main 授权新增 M11 CI harness 修复（run 50806495597 triage：ubuntu __pycache__ 脏树 / macos PEP 668）：.gitignore + ci.yml；TODO-M11.md |
