@@ -1,12 +1,15 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.8，2026-12-22**，`plan@stock_a_spider` 更新；v0.8：M8 展开（Part A：T1 可观测 + T3 取消语义
+> 状态：**v0.10，2026-12-23**，`plan@stock_a_spider` 更新；v0.10：新增 M10（D173 / Q-root-129 选项 B：
+> `klines` TW 1m 覆盖/部分索引 DDL 草案 + EXPLAIN/锁/IO 评估 + TW 1m `pg_retention` 清理链路核实；只读/方案，
+> 未改 schema，ops 低峰窗口走 `ops_request → 批准 → ops_apply`）；详 `docs/klines-tw-1m-index.md`。
+> v0.8：M8 展开（Part A：T1 可观测 + T3 取消语义
 > + T4 验收口径，12:00 前可合；Part B：T2 调优实测 / T5 可选留第二批）。v0.7：Track C（D101–D103）M4–M7 完成切换并验收
 > （W1/W1b/W2 通过，`docs/a-online-activation.md`），已知 `cycle_timeout` 缺陷立后续 M8（今天不改）；
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.8
+> 版本：v0.10
 > 程序阶段：`P3`
 > 事实来源：2026-12-04 UTC 对 leaf `/home/jas/apps/stock_a_spider` 的只读核对、本地
 > `git` 分支/diff 检查、`git archive` 到临时目录后的 standalone 构建检查；2026-12-15 Track C 为仓内代码/文档 +
@@ -406,6 +409,57 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
+### M10 — `klines` TW 1m 覆盖/部分索引（ops DDL）+ TW 1m `pg_retention` 清理链路核实（草案）
+
+> 2026-12-23 · D173 / Q-root-129（用户已批准 Q-console-030 选项 B：「从根因上解决，不要治标不治本」）。
+> **当前只读/方案阶段：不改 schema、不执行 DDL、不改代码、不部署。**
+
+#### 背景（只读事实）
+
+- console `/api/v2/ops` `freshness[source=tw_intraday]` 查询
+  `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'`（5 s 预算）；
+  2026-12-23 01:57:55Z 自检 P1：`psql 查询超过 5 s`（leaf 高 IO 下实测 >20 s）。
+- ops `op-mxzix4od`（02:47:40Z）：`stock_a_spider.public.klines` total 448 MB（含索引），列含 `period`；
+  TW 1m `min(ts)=2026-12-15T00:56Z`、`max(ts)=2026-12-22T05:30Z`、155,548 行（≈6 交易日、~25.9k/日）。
+- 现有索引仅 PK `(market,code,period,ts)` 与 `idx_klines_ts (ts)`，无 `(market,period,ts)` 索引；
+  表有膨胀（TW 每日 DELETE+INSERT、retention 批量 DELETE、A 股每 cycle upsert）。
+- TW 1m 保留策略：`klines:1m:tw` 7 天、`verify_existing` fail-closed（canonical `tw/bars_1m` 完整才删）。
+  现行 `pg-retention.timer`（daily 10:20 UTC，`infra/inventory/services.yaml` + `op-mxtnz9rg` 12-19 实测）
+  wrapper 已带 `--apply --status-file`（**并非 dry-run**，Q-root-129 该点需按线上日志修正）；最近
+  `klines:1m:tw` 删除结果待 ops 解析日志确认。
+
+#### 目标 / 交付物
+
+1. **DDL 草案**：推荐**部分覆盖索引**
+   `idx_klines_tw_1m_ts_code ON public.klines (market, period, ts) INCLUDE (code) WHERE market='tw' AND period='1m'`
+   （`CREATE INDEX CONCURRENTLY`，不得在事务内；`docs/sql/0002_klines_tw_1m_idx.sql` + 回滚脚本）。
+2. **EXPLAIN 对比**：现状（PK/idx_klines_ts，预测 Seq Scan 或 PK 扫+回表）vs 候选（Index Only Scan 命中部分索引，
+   预计 <100 ms / 8–12 MB 索引）；付费 ops 低峰窗口只读采集 before/after 实测。
+3. **覆盖 vs 部分推荐**：选部分覆盖（精准命中唯一超时查询、只索引 7–8 日 TW 1m、A 股每 cycle upsert 零写放大）；
+   全表覆盖 `(market,period,ts) INCLUDE (code)` 作未来备选（~30–70 MB、构建/写放大更高，暂不做）。
+4. **迁移/回滚/锁/耗时/IO 评估**：`CIC` 持 ShareUpdateExclusive（不阻塞读写，阻塞 DDL/VACUUM/其它 CIC）；
+   两次 heap 扫、秒级、WAL 小；失败留 INVALID 需先回滚再重试；暂不入 `migrations/`（sqlx 启动自动迁移风险）。
+5. **TW 1m 清理链路**：ops 只读核实 wrapper 参数 + 最近 `klines:1m:tw` 日志（parser 命令见设计文档 §8.1）；
+   同窗口先 `--verify-only --tables klines:1m:tw` 全 `verified` 才按需 scoped `--apply`；评估受控定期 apply
+   （现行每日 `--apply` + fail-closed + 状态巡检即机制；建议保持不变，可选加固另报批）。
+6. **执行窗口/审批**：P4 高 IO 结束且 ≥13:35 CST（05:35Z）；避开 05:55–06:10Z、07:00Z、09:40–10:25Z；
+   全程 ops 走 `ops_request → 用户批准 → ops_apply`，执行后只读复核 `/api/v2/ops` tw_intraday 与下一 selfcheck tick。
+
+#### 不做
+
+- 不改 console 接口字段/超时语义、不加 expected；不改 `retention_days`（7 天）；不改 `migrations/0001_init.sql`；
+  本 M 不改 `src/**`/`tests/**`/`Cargo.*`/config；不 VACUUM FULL、不重写表；不碰其它仓。
+
+#### 验收标准
+
+- 设计文档/DDL/回滚脚本齐备（`docs/klines-tw-1m-index.md`、`docs/sql/0002_klines_tw_1m_idx*.sql`）。
+- ops 证据：索引 `indisvalid=true`、EXPLAIN 走 `Index Only Scan using idx_klines_tw_1m_ts_code` 无 Seq Scan、
+  Execution Time 低负载 <0.2 s；`/api/v2/ops` `tw_intraday` `latest` 非空无超时；下一 selfcheck tick
+  `fresh_tw_intraday` ok；`klines:1m:tw` retention verify/apply 结果记录（失败 fail-closed）。
+- `scope_check(M10)` PASS；详细任务见 `TODO-M10.md`（草案，待 main/用户确认后开工）。
+
+---
+
 ## 5. 顺序与依赖
 
 1. **M1** 必须先行：它决定 main 上是否有正确部署资产；M2 的改动也需要一条可信的
@@ -418,6 +472,9 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    `market_data` 每日导出与 7d guard、`ex_monitor` 例外、5 档录制）；签核后 M5（帧+SHM 库）→ M6（fetcher+PG 单写+停旧路径）
    → M7（热库/日导出收口 + 可选录制 + ops runbook）。M5–M7 每次 `scope_check` → todo lane（red→green→verify）→ plan 验收；
    部署/切换/回滚由 ops 按 runbook 执行，保留旧二进制约 1 周回滚（D103）。
+7. **M10（2026-12-23，D173 / Q-root-129 选项 B）**：10:5x CST 已交 DDL/EXPLAIN/风险/ops 执行单草案（只读/方案）；
+   待 ops 只读 precheck（线上索引/heap 大小、wrapper 参数、最近 `klines:1m:tw` 日志）+ P4 高 IO 结束后
+   用户批准 `ops_request` 的低峰窗口（≥13:35 CST）执行；**执行前不改 schema**。
 
 ---
 
@@ -445,6 +502,11 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    消费者盘点收口（`docs/a-online-activation.md` §7；console/factor_maker/factor-research 读 PG 不改；ex_monitor v1 例外）。
    已知缺陷：`cycle_timeout` 278 次/31 个单 code serial gap（非源差异/非 PG 写失败/无值损坏）→ main 批准立 **M8**（今天不改）；
    旧 binary/config 回滚窗口约 1 周，窗口后清理按 OP-S3 + main 批准。已知源差异腾讯 `f6≠f7+f8` 口径见 frame-contract §8。
+9. **M10 草案（2026-12-23，D173 / Q-root-129 选项 B）**：`docs/klines-tw-1m-index.md` 给出推荐 DDL
+   （部分覆盖 `idx_klines_tw_1m_ts_code`）、EXPLAIN 预期、锁/IO 风险、精确正向/回滚脚本（`docs/sql/`）、
+   ops 执行单与 TW 1m retention 评估。**注意**：`pg-retention.timer` 现行 wrapper 已是 `--apply --status-file`
+   （非 dry-run；见 `infra/inventory/services.yaml` 412–414、`op-mxtnz9rg`），`klines:1m:tw` 最近是否成功删除
+   待 ops 解析日志；另 `klines` 暂无 `(market,period,ts)` 索引，需在低峰窗口由 ops 应用。待 main/用户确认。
 
 ---
 
@@ -461,3 +523,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.7 | 2026-12-16 | Track C 切换完成验收（W1/W1b/W2 通过、已知源差异 f6≠f7+f8 口径）；M8 立项（cycle_timeout 指标化/调优、SHM-serial/PG 语义、serial gap 验收口径；今天不改） |
 | v0.8 | 2026-12-22 | M8 展开（Part A：T1 结构化日志+`cycle_metrics.json`、T3 协作停止+保留 gap 语义、T4 验收口径；Part B：T2 调优实测/T5 可选第二批）；不改默认运行参数 |
 | v0.9 | 2026-12-22 | M8 Part A 验收通过（T1/T3/T4 + 测试/文档，证据 `docs/evidence/M8.jsonl`）；Part B（T2 调优实测/T5 可选）转后续 M9 第二批；Cargo 版本保持 0.7.0 未 bump |
+| v0.10 | 2026-12-23 | D173 / Q-root-129 选项 B：新增 M10 草案（`klines` TW 1m 部分覆盖索引 DDL/EXPLAIN/锁 IO 评估 + TW 1m `pg_retention` 清理链路核实；只读/方案，未改 schema；`TODO-M10.md` 草案） |
