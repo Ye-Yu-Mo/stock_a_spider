@@ -39,10 +39,14 @@ jobs:
         run: cargo test --locked --all-targets
 
       - name: Install duckdb (Python recorder tests)
-        run: python3 -m pip install duckdb
+        run: |
+          python3 -m venv .venv-ci
+          .venv-ci/bin/python -m pip install duckdb
 
       - name: Python SHM client + book recorder tests
-        run: python3 -m unittest discover -s tests/python -p 'test_*.py' -v
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: .venv-ci/bin/python -m unittest discover -s tests/python -p 'test_*.py' -v
 
       - name: Watchdog shell tests
         run: bash deploy/test_watchdog.sh

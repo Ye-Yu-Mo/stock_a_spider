@@ -1,5 +1,6 @@
 ---
-status: planned
+sha: 53b6ce395e360a9d62a4f3d3dfd4482b75090dac
+status: accepted
 tdd: false
 phase: P3
 ---
@@ -47,6 +48,13 @@ phase: P3
 
 ## 验收标准
 
-- [ ] `.gitignore` 忽略 `__pycache__/` 与 `*.pyc`；`ci.yml` Python 步骤不写字节码（或等效）且 macOS/ubuntu 均可安装 duckdb；
-- [ ] 本地验证证据：干净树 `cargo package --locked` exit 0、Python 测试后无未跟踪产物、`cargo test` 不回归；
-- [ ] 无业务源码/依赖版本/运行参数改动；`scope_check(M11)` PASS；提交经用户/main 批准，**不 push**。
+- [x] `.gitignore` 忽略 `__pycache__/` 与 `*.pyc`；`ci.yml` Python 步骤不写字节码（或等效）且 macOS/ubuntu 均可安装 duckdb；
+- [x] 本地验证证据：干净树 `cargo package --locked` exit 0、Python 测试后无未跟踪产物、`cargo test` 不回归；
+- [x] 无业务源码/依赖版本/运行参数改动；`scope_check(M11)` PASS；提交经用户/main 批准，**不 push**。
+
+## 验收记录
+
+- 2026-12-23T06:03:53.719Z **通过** by plan — head 53b6ce39 (dirty)
+  - 依据: cd /tmp/m11-clean && python3 -m venv .venv-ci && .venv-ci/bin/python -m pip install -q duckdb && PYTHONDONTWRITEBYTECODE=1 .venv-ci/bin/python -m unittest discover -s tests/python -p 'test_*.py' -v && echo CI_PY_VENV_OK (exit 0)
+  - 说明: 验收通过：lane diff 仅 .gitignore（__pycache__/、*.pyc、.venv-ci/）与 ci.yml（venv 安装 duckdb、unittest 步骤 PYTHONDONTWRITEBYTECODE=1）；未改 cargo package --locked、无 --allow-dirty/--break-system-packages；YAML 语法已复核；证据 E1–E5 齐全（unittest 28 OK 无残留、干净拷贝 package exit 0、cargo test exit 0、macOS venv CI 同款命令 OK）。请 todo 提交 commit_request。 注意：最新证据之后工作区又发生了变化，建议重新跑 evidence_run。
+
