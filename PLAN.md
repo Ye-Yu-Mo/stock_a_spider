@@ -1,10 +1,14 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.13，2026-12-23**，`plan@stock_a_spider` 更新；v0.12：D173 P2 实测收口——真实 console SQL
-> `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'` → `Index Only Scan using klines_pkey`，
-> **52.010 ms、Heap Fetches 0、shared hit=1401**（VM allvis 0.9741，autoanalyze 05:01Z；ops `op-mxzo3ycv`/`op-mxzo4d4l`）；
-> 线上 PK 确认 `(market, code, period, ts)`（158 MB）与 0001 一致。**P2 `CREATE INDEX` 撤回/取消（非暂缓）：不建 CIC、不 VACUUM**；
-> `docs/sql/0002_*` 标历史（未执行/已取消）；M10 仅余 TW 1m `pg_retention` 清理链路核实。v0.11：按 `plan@infra` 复核修订 M10 v2
+> 状态：**v0.14，2026-12-24**，`plan@stock_a_spider` 更新；**v0.14 / M10 v4：P1 `babc59555` 重开 P2**——
+> 12-24 06:2xZ 自检 P1：console `tw_intraday` 查询 `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'`
+> 在高 IO（leaf PSI full avg10=41.28 / load 6.13）下耗时 **25.2 s**（数据正常，200 codes）；低 IO 12-23 05:11Z 实测
+> 52.010 ms 走 158 MB `klines_pkey`（1401 buffers）仍成立，但不代表高 IO 余量。按 D173 / Q-root-129 选项 B 重开最小 DDL：
+> 部分覆盖索引 `idx_klines_tw_1m_ts_code ON public.klines (market, period, ts) INCLUDE (code) WHERE market='tw' AND period='1m'`
+> （CIC，不进 migrations；回滚 `DROP INDEX CONCURRENTLY IF EXISTS`；不删行/不 VACUUM/不改表结构）；`docs/sql/0002_*` 恢复 active 草案；
+> TW 1m `pg_retention` 清理链路按 fail-closed 待 ops 只读日志核实 + 条件 scoped apply；详 `docs/klines-tw-1m-index.md` v4。
+> v0.12：D173 P2 低 IO 实测 52.010 ms / Heap Fetches 0、P2 曾撤回（现被 v0.14 取代）；线上 PK 确认 `(market, code, period, ts)`
+> （158 MB）与 0001 一致。v0.11：按 `plan@infra` 复核修订 M10 v2
 > （撤回「无索引全表扫」旧结论、PK 列序疑点、真实 SQL 未实测、Heap Fetches/VM/统计假设、P2 暂缓待实测）；
 > v0.10：新增 M10（D173 / Q-root-129 选项 B：
 > `klines` TW 1m 覆盖/部分索引 DDL 草案 + EXPLAIN/锁/IO 评估 + TW 1m `pg_retention` 清理链路核实；只读/方案，
@@ -15,7 +19,9 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.13
+> 版本：v0.14
+> v0.14（2026-12-24）：P1 `babc59555` 重开 P2——`docs/klines-tw-1m-index.md` v4、`docs/sql/0002_*` active 草案、
+> M10 v4（最小部分覆盖索引 DDL + TW 1m retention 核实/条件 scoped apply + ops 低峰执行单与 ETA）；只读/规划，不改 schema/不执行 DDL。
 > v0.13（2026-12-23 13:4x CST）：新增 M11（CI harness 修复：`.gitignore` 加 `__pycache__/`、`*.pyc`；
 > `ci.yml` Python 步骤加 `PYTHONDONTWRITEBYTECODE=1`/`python3 -B`；macOS duckdb 安装改 venv 或 `actions/setup-python`；
 > 依据 run 50806495597 triage，main 授权；不影响业务代码/参数）。
@@ -418,53 +424,83 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
-### M10 — `klines` TW 1m 索引实测定论（**P2 撤回/取消**）+ TW 1m `pg_retention` 清理链路核实（v3）
+### M10 — `klines` TW 1m P1 根因治理（P2 重开：部分覆盖索引 DDL）+ TW 1m `pg_retention` 清理链路核实（v4）
 
-> 2026-12-23 · D173 / Q-root-129（用户批准 Q-console-030 选项 B）。
-> **v3 定论（13:3x CST，ops `op-mxzo3ycv-5ffd4f` 05:12Z / `op-mxzo4d4l-b0ff65` 05:14Z）**：真实 console SQL 实测
-> **52.010 ms、`Index Only Scan using klines_pkey`、Heap Fetches 0、shared hit=1401**（P0 复核 52.838 ms；VM
-> `allvis_frac=0.9741`；autoanalyze 05:01Z；`klines_pkey` 确认 `(market, code, period, ts)` 158 MB valid/ready，
-> `idx_klines_ts` 34 MB；heap 257 MB / indexes 192 MB / total 448 MB；无建索引进行中）。
-> **P2 `CREATE INDEX` 撤回/取消（非暂缓）：不建 CIC、不 `VACUUM (ANALYZE)`**；`docs/sql/0002_*` 标历史草案（未执行）。
-> **当前只读/方案阶段：不改 schema、不执行 DDL、不改代码、不部署。**
+> 2026-12-24 · D173 / Q-root-129（用户批准 Q-console-030 选项 B）+ main 12-24 告警 `msg-20261224-357915-7x7v`（P1 `babc59555`）。
+> **v4 结论（P2 重开）**：12-24 06:2xZ 自检 P1：console `tw_intraday` 真实 SQL
+> `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'` 在高 IO
+> （leaf PSI full avg10=41.28 / load 6.13）下耗时 **25.2 s**（数据正常，05:30Z=TW 收盘 200 codes；`op-my16l44o` 06:33Z
+> PSI some avg10=42.31 / full avg10=32.58 / load 6.68 / `SELECT 1` 88 ms/489 ms）。12-23 05:11Z 低 IO 52.010 ms 走
+> 158 MB `klines_pkey`（Heap Fetches 0 / shared hit=1401）仍成立，但高 IO 下无足够余量；v3「P2 撤回/取消」被取代。
+> **最小 DDL**：`CREATE INDEX CONCURRENTLY idx_klines_tw_1m_ts_code ON public.klines (market, period, ts) INCLUDE (code)
+> WHERE market='tw' AND period='1m'`（不进 migrations、psql 事务外；无 `IF NOT EXISTS` 以免跳过 INVALID 残留；
+> 回滚 `DROP INDEX CONCURRENTLY IF EXISTS public.idx_klines_tw_1m_ts_code`；只加索引、不删行、不 VACUUM、不改表结构）。
+> **当前只读/规划阶段：不改 schema、不执行 DDL、不跑写 SQL、不改代码、不部署；执行只能由 `ops@infra` 低峰
+> `ops_request → 批准 → ops_apply`。**
 
-#### 背景与实测（v3）
+#### 背景与实测（v4）
 
-- console `/api/v2/ops` `freshness[source=tw_intraday]` 查询
-  `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'`（5 s 预算）；
-  2026-12-23 01:57:55Z 自检 P1：`psql 查询超过 5 s`（当时 leaf 高 IO / P4 历史下载争用）。
-- **真实 SQL 实测（05:11Z）**：`Index Only Scan using klines_pkey`，`Index Cond: (market='tw') AND (period='1m')`，
-  rows=155548，**Execution Time 52.010 ms**，**Heap Fetches 0**，Buffers shared hit=1401。
-  v1「缺索引 → 全表顺扫」与 v2「列序可能为 `(market,period,ts[,code])`」疑点均被实测否定：线上 PK 就是
-  `(market, code, period, ts)`（与 `migrations/0001.sql` 一致），planner 以前导 `market` 范围扫并在索引内过滤
-  `period`；`code` 在 PK 内使 `count(DISTINCT code)` 可 index-only。
-- `max(ts)` 单查反而慢：`Index Scan Backward using idx_klines_ts` + filter（Rows Removed by Filter 17919），
-  **759.767 ms** → 不建议改写为单查（不改 console 接口/超时语义）。
-- TW 1m 保留策略：`klines:1m:tw` 7 天、`verify_existing` fail-closed（canonical `tw/bars_1m` 完整才删）。
-  现行 `pg-retention.timer`（daily 10:20 UTC）wrapper 已带 `--apply --status-file`（非 dry-run）；
-  12-22 10:53Z state `exit 3`（verify_failed=2、migrating=8）属 `market_data` 侧（plan@market_data 为准）；
-  最近 `klines:1m:tw` 删除结果仍待 ops 日志核实。
+- console `/api/v2/ops` `freshness[source=tw_intraday]` 查询（psycopg 服务端聚合，5 s 预算）：
+  `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'`。
+  - 12-23 01:57:55Z P1（`psql 查询超过 5 s`，当时 P4 历史下载高 IO）；12-23 05:11Z 低 IO 实测 52.010 ms
+    （`Index Only Scan using klines_pkey`，Index Cond market/period，rows=155548，Heap Fetches 0，shared hit=1401；
+    表 448 MB = heap 257 / indexes 192；`klines_pkey` 158 MB `(market, code, period, ts)`；`idx_klines_ts` 34 MB；
+    allvis 0.9741，autoanalyze 05:01Z）；`max(ts)` 单查 759.767 ms 更慢，不建议改写。
+  - **12-24 06:2xZ P1 `babc59555`：同一 SQL 25.2 s**（PSI full avg10=41.28 / load 6.13；数据正常）→ P2 重开。
+- **TW 1m `pg_retention` 清理链路（§8）**：policy `klines:1m:tw` 7 天 / enabled / allow_migrating / batch 10000 /
+  `verify_existing`（canonical `tw/bars_1m` 8 列）；`pg-retention.timer` 每日 10:20 UTC → `/home/jas/bin/pg_retention_daily.sh`
+  → `pg_retention.py --config docs/retention-policy.yaml --json --start "$S" --end "$E" --apply --status-file
+  /home/jas/data/state/pg_retention_status.json`（S=21 天前/E=昨天；**已是 `--apply`，非 dry-run**）。
+  `op-my0xm7hd` 12-24 02:21Z 只读：状态生成于 12-23 10:44:46Z，`mode=apply`、`exit_code=3`、
+  `summary={empty:83, migrating:9, no_dataset:21, verified:5, verify_failed:3, within_retention:26}`（3 项 verify_failed
+  属其它表，明细及 `klines:1m:tw` 分项待只读解析）；12-22 轮次 `exit 3`（verify_failed=2/migrating=8）。
+  **`klines:1m:tw` 是否正常删除、12-15/12-16 过期日是否仍保留：尚无日志证据，按 fail-closed 待核实**；
+  只有只读 verify-only 全 `verified` 且确认未删，才允许同窗口独立 scoped apply（不改 7 天、不绕过守卫）。
 
-#### 目标 / 交付物（v3）
+#### 目标 / 交付物（v4）
 
-1. **文档收口**：`docs/klines-tw-1m-index.md` v3 记录实测与 P2 撤回结论；`docs/sql/0002_*` 标「历史/未执行/已取消」。
-2. **P2 取消**：不建 CIC、不 `VACUUM`、不改 schema；无需 console 查询改写（52 ms 远低于 5 s 预算）。
-3. **TW 1m 清理链路（§8）**：ops 只读核实 wrapper 实参与最近 `klines:1m:tw` 日志；`--verify-only` 全 verified
-   才按 §8.2 scoped `--apply`；受控定期 apply 机制维持现有每日 `--apply + fail-closed + 状态巡检` 不变（加固另报批）。
-4. **后续观察**：若再出现 `tw_intraday` 超时先查 leaf IO/PSI 与长事务，不回到建索引方案。
+1. **plan v4 文档/DDL 草案（本次，已完成）**：`docs/klines-tw-1m-index.md` v4（P2 重开理由、最小 DDL + rollback、
+   锁/IO/失败残留、预检→基线→应用→复核→回滚执行单、`ops_request` 建议、retention 核实结论/对齐点、ETA/分工）；
+   `docs/sql/0002_klines_tw_1m_idx.sql` + `_rollback.sql` 恢复 active 草案；`PLAN.md` v0.14 / `TODO-M10.md` v4。
+2. **ops 索引 DDL（T8，待 ops@infra 低峰条件窗口执行）**：只读预检（无同名/INVALID 索引、无进行中 CIC、无长事务、
+   PSI full avg10 < 15% + load 回落）→ 基线 EXPLAIN → `CREATE INDEX CONCURRENTLY`（首选 2026-12-24 11:00–12:30Z /
+   19:00–20:30 CST；备选 12-25 00:30–01:15Z 或周末；避开 05:55–06:15Z TW 重建、07:00Z A 股 finalize、
+   09:40–10:40Z archive/export/retention；不与 VACUUM/retention 并发）→ 只读复核（valid/ready、大小约 7–12 MB、
+   行数/范围不变、真实 SQL 走新索引、低负载 <0.2 s（目标 <100 ms）、Heap Fetches 接近 0、shared hit 显著 <1401、
+   `/api/v2/ops` 200 + `tw_intraday.latest` 非空）→ 失败先回滚（只删索引）再上报。
+3. **TW 1m 清理链路（T5，待 ops 只读 + 条件 scoped apply）**：只读解析 `pg_retention.log`/状态 JSON 中
+   `klines:1m:tw` 分项 + 当前水位 + `--verify-only --json`；仅全部过期日 `verified` 且确认未删才 scoped `--apply`
+   （独立 status 文件 `/home/jas/data/state/pg_retention_tw_apply_20261224.json`；按执行日 `today-7` 重算日期；
+   任何 `verify_failed/missing_unit/failed` 停止并上报）；受控定期 apply 机制维持现状不变（加固另报批）。
+4. **对齐与收口（T9/T10）**：与 plan@market_data 对齐（经 main 转达；§8.5：retention 现状/待修项/同窗口动作/
+   `period` vs `interval` 文档漂移/owner ETA）；apply 后 1h 内只读复核 + 下一 selfcheck tick + 12-25 06:00Z 后/下一高 IO
+   时段复测同一 SQL；证据回填 `docs/klines-tw-1m-index.md`。
+
+#### 分工与 ETA（2026-12-24 UTC）
+
+- plan@stock_a_spider：DDL/文档 v4 **已完成**（~07:00Z 交 main）。
+- main：转达对齐点到 plan@market_data，转 ops@infra 发起独立 `ops_request`（DDL 与 retention 分开）。
+- ops@infra 只读预检/基线 EXPLAIN/日志解析/verify-only：可立即做，ETA 今日 08:00Z 前。
+- ops@infra 索引 DDL：前置 PSI/load 达标，**首选今日 11:00–12:30Z（19:00–20:30 CST）**；不达标顺延至下一个低峰。
+- TW 1m scoped apply：与索引同窗口、索引后 15–30min，仅条件满足时；verify 失败则停并转 plan@market_data。
+- 收口：apply 后 1h 内 + 次日 06:00Z TW 重建后复测（12-25 上午）。
 
 #### 不做
 
-- 不执行 DDL、不 `VACUUM (ANALYZE)`/`VACUUM FULL`、不改 schema/`migrations/0001_init.sql`；不改 console
-  接口字段/超时语义、不加 expected；不改 `retention_days`（7 天）；本 M 不改 `src/**`/`tests/**`/`Cargo.*`/config；
-  不碰其它仓。
+- 不执行 DDL（由 ops 走审批执行）、不 `VACUUM (ANALYZE)`/`VACUUM FULL`、不改 schema/`migrations/0001_init.sql`；
+  不改 console 接口字段/超时语义、不加 expected；不改 `retention_days`（7 天）、不绕过 retention 守卫、不删行/不手改 DB；
+  本 M 不改 `src/**`/`tests/**`/`Cargo.*`/config；不碰其它仓；不 push、不部署。
+- 本 M docs/ops-only，`tdd: false`，无需 spawn todo/test 写代码。
 
 #### 验收标准
 
-- `docs/klines-tw-1m-index.md` v3 含实测证据（52.010 ms / Heap Fetches 0 / VM / 元数据）与 P2 撤回结论；
-  `docs/sql/0002_*` 标历史未执行；`scope_check(M10)` PASS。
-- `klines:1m:tw` retention verify/apply 日志结果记录（失败 fail-closed，不绕过守卫）。
-- 无 schema 改动、无新索引、无 VACUUM 执行。
+- [x] `docs/klines-tw-1m-index.md` v4 含 25.2 s 证据/PSI/load、低 IO 52.010 ms 基线、P2 重开理由、最小 DDL + rollback、
+  锁/IO/失败残留评估、ops 执行单与 `ops_request` 建议（target/command/reason/rollback）、retention 核实结论与未证实缺口、
+  与 plan@market_data 对齐点、ETA/分工；`docs/sql/0002_*` active 一致；`PLAN.md` v0.14 / `TODO-M10.md` v4；`scope_check(M10)` PASS。
+- [x] 无 schema 改动、未执行 DDL、未跑写 SQL、无 VACUUM 执行、未部署/未 push。
+- [ ] ops T8：预检 + 基线 EXPLAIN + CIC exit0 + valid/ready/大小 + 行数不变 + 复核 EXPLAIN/`/api/v2/ops`。
+- [ ] ops T5：`klines:1m:tw` 日志/状态明细 + 水位 + verify-only；scoped apply 仅在全部 `verified` 时执行（失败 fail-closed 上报）。
+- [ ] T9 高 IO 复验与只读收口；T10 与 plan@market_data 对齐答复回写。
 
 ### M11 — CI harness 修复（`__pycache__` 脏树 + macOS PEP 668 duckdb 安装）
 
@@ -517,9 +553,10 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    `market_data` 每日导出与 7d guard、`ex_monitor` 例外、5 档录制）；签核后 M5（帧+SHM 库）→ M6（fetcher+PG 单写+停旧路径）
    → M7（热库/日导出收口 + 可选录制 + ops runbook）。M5–M7 每次 `scope_check` → todo lane（red→green→verify）→ plan 验收；
    部署/切换/回滚由 ops 按 runbook 执行，保留旧二进制约 1 周回滚（D103）。
-7. **M10（2026-12-23，D173 / Q-root-129 选项 B）**：13:3x CST 实测收口 v3——真实 console SQL 52.010 ms /
-   Heap Fetches 0（`Index Only Scan using klines_pkey`，VM allvis 0.9741）；**P2 `CREATE INDEX` 撤回/取消，不建 CIC、不 VACUUM**；
-   `docs/sql/0002_*` 标历史未执行；M10 仅余 TW 1m `pg_retention` 清理链路核实。
+7. **M10（2026-12-24 v4，D173 / Q-root-129 选项 B + P1 `babc59555`）**：P2 重开——高 IO（PSI full avg10=41.28 / load 6.13）
+   下真实 console SQL 25.2 s；最小部分覆盖索引 DDL（`idx_klines_tw_1m_ts_code`，CIC 事务外、不进 migrations、回滚 DROP CIC）
+   等 ops@infra 低峰条件窗口执行（首选 2026-12-24 11:00–12:30Z）；TW 1m `pg_retention` 链路待 ops 只读日志/verify-only +
+   条件 scoped apply；与 plan@market_data 对齐点经 main 转达。
 8. **M11（2026-12-23）**：CI harness 修复（`__pycache__` 忽略 + Python 不写字节码 + macOS duckdb venv/setup-python）；
    todo lane 实现 → plan 验收 → commit_request；push 后由新 CI run 验证。
 
@@ -549,13 +586,14 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    消费者盘点收口（`docs/a-online-activation.md` §7；console/factor_maker/factor-research 读 PG 不改；ex_monitor v1 例外）。
    已知缺陷：`cycle_timeout` 278 次/31 个单 code serial gap（非源差异/非 PG 写失败/无值损坏）→ main 批准立 **M8**（今天不改）；
    旧 binary/config 回滚窗口约 1 周，窗口后清理按 OP-S3 + main 批准。已知源差异腾讯 `f6≠f7+f8` 口径见 frame-contract §8。
-9. **M10 定论 v3（2026-12-23，D173 / Q-root-129 选项 B）**：ops `op-mxzo3ycv-5ffd4f`/`op-mxzo4d4l-b0ff65` 实测真实
-   console SQL → `Index Only Scan using klines_pkey`（Index Cond market/period），**52.010 ms、Heap Fetches 0、
-   shared hit=1401**；P0 复核 52.838 ms；`allvis_frac=0.9741`、autoanalyze 05:01Z、dead 5813；`klines_pkey` 确认
-   `(market, code, period, ts)` primary/valid/ready 158 MB（与 0001 一致），`idx_klines_ts` 34 MB；heap 257 MB /
-   indexes 192 MB / total 448 MB；无建索引进行中。**P2 `CREATE INDEX` 撤回/取消（非暂缓）：不 CIC、不 VACUUM**；
-   `docs/sql/0002_*` 仅历史留档。`max(ts)` 单查 759.767 ms 更慢，不建议改写。01:57Z P1 归因高 IO 争用。
-   TW 1m `pg_retention` 清理链路仍待 ops 日志核实（`pg-retention.service` 12-22 exit 3 属 market_data 侧）。
+9. **M10 定论 v4（2026-12-24，P2 重开；取代 v3 撤回）**：12-24 06:2xZ P1 `babc59555`——console 真实 SQL 在高 IO
+   （PSI full avg10=41.28 / load 6.13；数据正常 200 codes）下 **25.2 s**；低 IO 52.010 ms / Heap Fetches 0 / shared hit=1401
+   （`klines_pkey` 158 MB `(market, code, period, ts)`）仅低 IO 基线；`max(ts)` 单查 759.767 ms 更慢，不建议改写。
+   **P2 重开**：最小 DDL `CREATE INDEX CONCURRENTLY idx_klines_tw_1m_ts_code ON public.klines (market, period, ts) INCLUDE (code)
+   WHERE market='tw' AND period='1m'`（回滚 `DROP INDEX CONCURRENTLY IF EXISTS`；不删行/不 VACUUM/不改表结构），
+   由 ops@infra 低峰条件窗口走 ops_request→批准→ops_apply；TW 1m `pg_retention` 链路：timer 10:20Z 已是 `--apply --status-file`，
+   最近 12-23 10:44Z state exit 3（3 项 verify_failed 属其它表；`klines:1m:tw` 明细未证），按 fail-closed 待 ops 只读解析 +
+   verify-only 全 verified 才同窗口 scoped apply；与 plan@market_data 对齐点见 `docs/klines-tw-1m-index.md` §8.5（经 main 转达）。
 ---
 
 ## 7. 变更记录
@@ -575,3 +613,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.11 | 2026-12-23 | 按 plan@infra 复核修订 M10 v2：撤回无索引 Seq Scan 旧结论（op-mxzm0mip 实测 klines_pkey Index Only Scan）；PK 列序疑点/真实 SQL 未实测/heap fetch+VM+统计过期；**P2 CREATE INDEX 暂缓**，先只读实测元数据+真实 EXPLAIN，再评估 VACUUM (ANALYZE)/索引重评/查询改写；docs/sql 标暂缓 |
 | v0.12 | 2026-12-23 | D173 P2 实测收口：真实 console SQL 52.010 ms / Heap Fetches 0 / Index Only Scan klines_pkey（VM allvis 0.9741）；PK 确认 (market,code,period,ts)；**P2 CREATE INDEX 撤回/取消，不 CIC 不 VACUUM**；docs/sql 0002 标历史未执行；M10 v3 |
 | v0.13 | 2026-12-23 | main 授权新增 M11 CI harness 修复（run 50806495597 triage：ubuntu __pycache__ 脏树 / macos PEP 668）：.gitignore + ci.yml；TODO-M11.md |
+| v0.14 | 2026-12-24 | P1 `babc59555`（高 IO 25.2 s）重开 P2：`docs/klines-tw-1m-index.md` v4、`docs/sql/0002_*` active 草案（最小部分覆盖索引 `idx_klines_tw_1m_ts_code` + DROP CIC 回滚）、M10 v4（ops 低峰条件窗口执行单/ops_request 建议/ETA、TW 1m retention 核实结论与条件 scoped apply、plan@market_data 对齐点）；只读/规划，不改 schema/不执行 DDL |
