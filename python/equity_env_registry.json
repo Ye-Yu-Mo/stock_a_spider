@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "domain": "equity",
+  "format": "infra M95 EnvRegistry v1 (equity seed; stock_a_spider M12)",
+  "generated_at": "2026-12-30T13:15:00Z",
+  "notes": [
+    "Offline seed only; read-only contract fixture + initial equity env mapping. No production DB or network access.",
+    "effective_from is the earliest date with evidence in hand: 2026-12-30 = ops 10:58Z read-only snapshot of active console:sampler accounts. Historical rows written before the evidenced start stay legacy_unknown (empty env columns) and are NOT backfilled from account names or current switches. Exact effective_from per account is still to be confirmed by ops/user (U).",
+    "Evidence confidence is marked U where the mapping is inferred from configuration/current state and still needs an ops receipt or user/main confirmation.",
+    "account_ref = sha256(source_system|market|account)[:12]; raw account names are only kept as masked labels for human review; no credentials or balances are present."
+  ],
+  "entries": [
+    {
+      "source_system": "console:sampler",
+      "market": "cn",
+      "account_ref": "87757f51ad02",
+      "account_label_masked": "ex_t",
+      "env_class": "sim",
+      "env_sub": "mock",
+      "env_source": "Air ex_monitor config mock=true; a_server mock account (live_enabled=false); ops 2026-12-30 10:58Z read-only snapshot (U)",
+      "effective_from": "2026-12-30",
+      "effective_to": null,
+      "effective_from_note": "U: earliest evidenced date is the 2026-12-30 ops read-only snapshot; earlier rows stay unclassified until ops/user confirms history.",
+      "evidence_batches": [
+        {
+          "batch_id": "ops-2026-12-30T10:58Z-equity-readonly",
+          "evidence_kind": "ops_readonly_snapshot",
+          "evidence_ref": "ops 2026-12-30 10:58Z read-only equity_daily snapshot; docs/equity-daily-env-schema.md §3 (U: config mock=true evidence pending receipt)",
+          "confidence": "U"
+        }
+      ],
+      "registered_at": "2026-12-30T13:15:00Z",
+      "status": "active",
+      "confidence": "U"
+    },
+    {
+      "source_system": "console:sampler",
+      "market": "cn",
+      "account_ref": "04a3043ef462",
+      "account_label_masked": "factor_maker",
+      "env_class": "sim",
+      "env_sub": "paper",
+      "env_source": "journal.runs.is_mock=1; factor_maker account config; ops 2026-12-30 10:58Z read-only snapshot (U)",
+      "effective_from": "2026-12-30",
+      "effective_to": null,
+      "effective_from_note": "U: earliest evidenced date is the 2026-12-30 ops read-only snapshot; earlier rows stay unclassified until ops/user confirms journal.runs history.",
+      "evidence_batches": [
+        {
+          "batch_id": "ops-2026-12-30T10:58Z-equity-readonly",
+          "evidence_kind": "ops_readonly_snapshot",
+          "evidence_ref": "ops 2026-12-30 10:58Z read-only equity_daily snapshot; docs/equity-daily-env-schema.md §3 (U: journal.runs.is_mock=1 history pending receipt)",
+          "confidence": "U"
+        }
+      ],
+      "registered_at": "2026-12-30T13:15:00Z",
+      "status": "active",
+      "confidence": "U"
+    },
+    {
+      "source_system": "console:sampler",
+      "market": "tw",
+      "account_ref": "404210b20d9b",
+      "account_label_masked": "MOCK-factor_maker",
+      "env_class": "sim",
+      "env_sub": "mock",
+      "env_source": "TW broker MOCK-* naming (_MOCK_ACCOUNT_RE) + mock_accounts table; ops 2026-12-30 10:58Z read-only snapshot (U)",
+      "effective_from": "2026-12-30",
+      "effective_to": null,
+      "effective_from_note": "U: earliest evidenced date is the 2026-12-30 ops read-only snapshot; earlier rows stay unclassified until ops/user confirms mock_accounts history.",
+      "evidence_batches": [
+        {
+          "batch_id": "ops-2026-12-30T10:58Z-equity-readonly",
+          "evidence_kind": "ops_readonly_snapshot",
+          "evidence_ref": "ops 2026-12-30 10:58Z read-only equity_daily snapshot; docs/equity-daily-env-schema.md §3 (U: mock_accounts creation date pending receipt)",
+          "confidence": "U"
+        }
+      ],
+      "registered_at": "2026-12-30T13:15:00Z",
+      "status": "active",
+      "confidence": "U"
+    },
+    {
+      "source_system": "console:sampler",
+      "market": "crypto",
+      "account_ref": "47077e114046",
+      "account_label_masked": "reversal",
+      "env_class": "sim",
+      "env_sub": "paper",
+      "env_source": "paper journal source; ops 2026-12-30 10:58Z read-only snapshot (U: paper evidence still to be confirmed)",
+      "effective_from": "2026-12-30",
+      "effective_to": null,
+      "effective_from_note": "U: earliest evidenced date is the 2026-12-30 ops read-only snapshot; paper source proof for reversal is still pending ops/user confirmation.",
+      "evidence_batches": [
+        {
+          "batch_id": "ops-2026-12-30T10:58Z-equity-readonly",
+          "evidence_kind": "ops_readonly_snapshot",
+          "evidence_ref": "ops 2026-12-30 10:58Z read-only equity_daily snapshot; docs/equity-daily-env-schema.md §3 (U: crypto/reversal paper evidence pending)",
+          "confidence": "U"
+        }
+      ],
+      "registered_at": "2026-12-30T13:15:00Z",
+      "status": "active",
+      "confidence": "U"
+    }
+  ],
+  "conflicts": [
+    {
+      "source_system": "console:sampler",
+      "market": "crypto",
+      "account_ref": "925cb94d2842",
+      "account_label_masked": "perp_combo",
+      "env_class": null,
+      "env_sub": null,
+      "reasons": [
+        "historical_evidence_missing",
+        "source_ambiguous"
+      ],
+      "evidence_ref": "ops 2026-12-30 10:58Z read-only; D249/D280 (same-name paper journal + 150U live sub-account); docs/equity-daily-env-schema.md §3",
+      "status": "conflict",
+      "notes": "Do not assign an env or write rows for this account until user/main decides the live vs sim semantics (U).",
+      "registered_at": "2026-12-30T13:15:00Z"
+    }
+  ],
+  "unregistered_accounts": [
+    {
+      "source_system": "console:sampler",
+      "market": "cn",
+      "account_ref": "e81616e2b19d",
+      "account_label_masked": "default",
+      "status": "dormant",
+      "evidence_ref": "ops 2026-12-30 10:58Z read-only (last row 2026-11-17); no env evidence; stays unregistered/quarantine (U)"
+    },
+    {
+      "source_system": "console:sampler",
+      "market": "crypto",
+      "account_ref": "e21af02d09ec",
+      "account_label_masked": "main",
+      "status": "dormant",
+      "evidence_ref": "ops 2026-12-30 10:58Z read-only (last row 2026-11-17); no env evidence; stays unregistered/quarantine (U)"
+    },
+    {
+      "source_system": "console:sampler",
+      "market": "tw",
+      "account_ref": "d1a612be4eb6",
+      "account_label_masked": "MOCK-tw-nh-rev",
+      "status": "dormant",
+      "evidence_ref": "ops 2026-12-30 10:58Z read-only (last row 2026-12-16); no env evidence; stays unregistered/quarantine (U)"
+    }
+  ]
+}
