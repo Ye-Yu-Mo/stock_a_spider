@@ -1,6 +1,14 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.14，2026-12-24**，`plan@stock_a_spider` 更新；**v0.14 / M10 v4：P1 `babc59555` 重开 P2**——
+> 状态：**v0.15，2026-12-30**，`plan@stock_a_spider` 更新；**v0.15 / 新增 M12（R-CON-01 权益读模型/环境维度契约）**——
+> 全新 Console 第一批接口需求 R-CON-01（main 10:20Z）+ proxy 10:02Z/10:32Z/10:34Z 审核要求 + main 10:45Z 任务号分配
+> （stock_a_spider 侧 + market_data **M283** writer/export 锁 + **M284** EquityBatch/snapshot exporter + infra **M95**）；
+> 产出 `docs/equity-daily-env-schema.md`（`equity_daily` additive `env_class/env_sub` + 新 PK
+> `(trade_date,market,account,env_class,env_sub)` 防同名账户跨环境覆盖；旧行空串=legacy_unknown 不推断；
+> EnvRegistry equity 种子与 effective 范围；EquityBatch/quarantine 契约；writer 切换连续性/回滚）与
+> `docs/sql/0003_equity_daily_env.sql` + `_rollback.sql` active 草案；**docs-only/只读，不改 schema、不执行 DDL、
+> 不写代码、不部署**。注：main 10:45Z 分配本域 M11，但 M11 已被 12-23 CI harness 占用，本 M 用 **M12**（已报 main，如需改号请指示）。
+> v0.14 / M10 v4：P1 `babc59555` 重开 P2——
 > 12-24 06:2xZ 自检 P1：console `tw_intraday` 查询 `SELECT max(ts), count(DISTINCT code) FROM klines WHERE market='tw' AND period='1m'`
 > 在高 IO（leaf PSI full avg10=41.28 / load 6.13）下耗时 **25.2 s**（数据正常，200 codes）；低 IO 12-23 05:11Z 实测
 > 52.010 ms 走 158 MB `klines_pkey`（1401 buffers）仍成立，但不代表高 IO 余量。按 D173 / Q-root-129 选项 B 重开最小 DDL：
@@ -19,7 +27,9 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.14
+> 版本：v0.15
+> v0.15（2026-12-30）：R-CON-01 权益读模型/环境维度 M12（`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` +
+> `_rollback.sql` active 草案、`TODO-M12.md`）；docs-only，不改 schema/不执行 DDL/不写代码/不部署。
 > v0.14（2026-12-24）：P1 `babc59555` 重开 P2——`docs/klines-tw-1m-index.md` v4、`docs/sql/0002_*` active 草案、
 > M10 v4（最小部分覆盖索引 DDL + TW 1m retention 核实/条件 scoped apply + ops 低峰执行单与 ETA）；只读/规划，不改 schema/不执行 DDL。
 > v0.13（2026-12-23 13:4x CST）：新增 M11（CI harness 修复：`.gitignore` 加 `__pycache__/`、`*.pyc`；
@@ -539,6 +549,44 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
+### M12 — R-CON-01 权益读模型/环境维度契约（equity_daily env 键、账户口径、切换连续性/回滚）
+
+> 2026-12-30 · main 10:20Z 全新 Console 接口需求第一批 R-CON-01 + proxy 10:02Z/10:32Z/10:34Z 审核要求 +
+> main 10:45Z 任务号分配 + main 11:00Z 批准离线契约（用户已授权模块间提/实现必要接口；离线 TDD；不部署/不改 live/PAUSE/ARM）。
+> **任务号**：main 10:45Z 分配 plan@stock_a_spider M11，但 M11 已被 12-23 CI harness 占用（`TODO-M11.md`）；
+> 本 M 使用 **M12**（已报 main；如需改号按 main 指示）。关联：market_data **M283**（export 锁/重试/告警 + 最小 writer 规格）+
+> **M284**（EquityBatch/snapshot exporter + equity EnvRegistry seed）；infra **M95**（EnvRegistry 格式 + 快照交付）。
+> **核心结论**：`equity_daily` 现 10 列、PK `(trade_date,market,account)` 无法区分同名账户跨环境（`crypto/perp_combo` = paper + 150U live）；
+> 采用 additive `env_class/env_sub` + 新 PK `(trade_date,market,account,env_class,env_sub)`（S1），旧 215 行空串=legacy_unknown
+> 不推断、不进 sim/live 视图；新 writer（market_data）按配置 env 键 UPSERT，防跨环境覆盖；旧 console 唯一写者（leaf 8501）在
+> OP-CLEAN-1 hold 下保持，切换走 shadow 只读比对→审批→≤1 writer 原子切换→多日核验→回滚（保留历史行，旧 console 恢复须用户明批）；
+> 不批新 writer 则冻结口径 B（展示实际日期 ≤2026-12-30）。
+
+#### 交付物
+
+1. `docs/equity-daily-env-schema.md`：现状（ops 10:58Z 实测：count=215、max 12-30、活跃 5/休眠 3 账户）、S1/S2/S3 键方案、
+   env 账户映射与 effective 范围、历史 env 规则（不推断/legacy_unknown/quarantine）、EquityBatch/quarantine/错误语义、
+   切换连续性与回滚、验收清单、分工/依赖/U。
+2. `docs/sql/0003_equity_daily_env.sql` + `0003_equity_daily_env_rollback.sql`：active 草案（不进 migrations；
+   回滚含跨 env 重复行 RAISE 保护，不删行；仅 ops 审批后执行）。
+3. **离线契约实现与测试（离线 TDD，不连 PG/不写生产 DB）**：只读契约校验器/样例 fixtures（EquityBatch Envelope/rows/coverage/
+   quarantine、EnvRegistry equity seed 含 effective 范围、legacy_unknown 规则、跨环境同名账户/同 COID 隔离、脱敏、回放）
+   + Python 测试与证据 `docs/evidence/M12.jsonl`；不部署、不改 live/PAUSE/ARM、不 push。
+4. 与 M283/M284/M95 双向确认（经 main 转达；注册表/快照包格式引用 M95，不另造平行文档）。
+
+#### 不做
+
+- 不执行 DDL/不改 schema/不跑写 SQL/不删行；不改 `migrations/**`；不部署/不 ssh/不 push；
+- 不写生产 writer/exporter（归 market_data M283/M284）；不恢复旧 console；不顺带执行 OP-CLEAN-1；
+- 不改 live/PAUSE/ARM；不阻塞 ops 窗。
+
+#### 验收标准
+
+- [x] `docs/equity-daily-env-schema.md` + `docs/sql/0003_*` active 草案 + `PLAN.md` v0.15 / `TODO-M12.md` 落盘；`scope_check(M12)` PASS。
+- [ ] 离线契约实现 + TDD 测试 green + `docs/evidence/M12.jsonl`（离线、无生产 DB、无部署）；目标 ≤2026-12-30 15:00Z。
+- [ ] 与 market_data M283/M284、infra M95 双向确认；ops T2 只读抽取 console 配置与基线（待 proxy/user 明批或只读快照）；
+  T5 DDL 迁移与 T7 切换核验另走 ops（本 M 只交契约/离线验收）。
+
 ---
 
 ## 5. 顺序与依赖
@@ -559,6 +607,9 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    条件 scoped apply；与 plan@market_data 对齐点经 main 转达。
 8. **M11（2026-12-23）**：CI harness 修复（`__pycache__` 忽略 + Python 不写字节码 + macOS duckdb venv/setup-python）；
    todo lane 实现 → plan 验收 → commit_request；push 后由新 CI run 验证。
+9. **M12（2026-12-30，R-CON-01）**：权益读模型/环境维度契约（`equity_daily` additive `env_class/env_sub` + 新 PK；旧行空串=legacy_unknown；
+   EnvRegistry equity seed + effective 范围；EquityBatch/quarantine；切换连续性/回滚）；docs-only + SQL 草案 + 离线契约测试；
+   与 market_data **M283/M284**、infra **M95** 对齐；DDL/部署/切换由 ops 另走审批，OP-CLEAN-1 hold。
 
 ---
 
@@ -614,3 +665,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.12 | 2026-12-23 | D173 P2 实测收口：真实 console SQL 52.010 ms / Heap Fetches 0 / Index Only Scan klines_pkey（VM allvis 0.9741）；PK 确认 (market,code,period,ts)；**P2 CREATE INDEX 撤回/取消，不 CIC 不 VACUUM**；docs/sql 0002 标历史未执行；M10 v3 |
 | v0.13 | 2026-12-23 | main 授权新增 M11 CI harness 修复（run 50806495597 triage：ubuntu __pycache__ 脏树 / macos PEP 668）：.gitignore + ci.yml；TODO-M11.md |
 | v0.14 | 2026-12-24 | P1 `babc59555`（高 IO 25.2 s）重开 P2：`docs/klines-tw-1m-index.md` v4、`docs/sql/0002_*` active 草案（最小部分覆盖索引 `idx_klines_tw_1m_ts_code` + DROP CIC 回滚）、M10 v4（ops 低峰条件窗口执行单/ops_request 建议/ETA、TW 1m retention 核实结论与条件 scoped apply、plan@market_data 对齐点）；只读/规划，不改 schema/不执行 DDL |
+| v0.15 | 2026-12-30 | 新增 M12（R-CON-01 权益读模型/环境维度契约）：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` + `_rollback.sql` active 草案（additive `env_class/env_sub` + 新 PK）、`TODO-M12.md`；旧行空串=legacy_unknown 不推断；切换连续性/回滚；离线契约测试；docs-only/SQL 草案/不改 schema/不执行 DDL |
