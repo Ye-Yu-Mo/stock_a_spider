@@ -1,6 +1,6 @@
 # equity_daily 环境维度、账户口径与切换方案（R-CON-01 / stock_a_spider M12）
 
-> **SUPERSEDED（2026-12-31，G18）**：本文的 S1（ALTER 旧 `equity_daily` 加 env 列 + 换 PK）与 `docs/sql/0003_equity_daily_env.sql` 已作废、禁止执行；用户已定方案 A——新建独立表 `stock_a_spider.equity_daily_env`，旧表 `equity_daily` 冻结只读、不 ALTER。权威 DDL/契约见 `market_data/docs/equity-env-schema-20261230.md` §2 与 `market_data/docs/equity-read-interface-20261230.md`；本文件仅留作历史/口径参考。
+> **SUPERSEDED（2026-12-31，G18）**：本文的 S1（ALTER 旧 `equity_daily` 加 env 列 + 换 PK）与 `docs/sql/0003_equity_daily_env.sql` 已作废、禁止执行；用户已定方案 A——新建独立表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31 已建表，0 行），旧表 `public.equity_daily` 冻结只读、不 ALTER。权威 DDL/契约见 `market_data/docs/equity-env-schema-20261230.md` §2 与 `market_data/docs/equity-read-interface-20261230.md`；本文件仅留作历史/口径参考。（M22，2027-01-01：仅本头部指针命名校正，历史正文未改。）
 
 > 状态：**SUPERSEDED 历史草案（G18，2026-12-31 见文首注）**；原文 2026-12-30，plan@stock_a_spider，只读/方案；**不改 schema、不执行 DDL、不写代码、不部署**。
 > 关联：market_data **M283**（export 锁/重试可靠性与可见告警、最小 writer 规格）、**M284**（EquityBatch/snapshot exporter + equity EnvRegistry seed）；infra **M95**（中央 EnvRegistry 格式 + 快照交付）；新 Console 只读消费。

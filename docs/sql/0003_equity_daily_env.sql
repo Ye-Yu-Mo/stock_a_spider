@@ -1,7 +1,7 @@
 -- 0003: equity_daily env dimension (R-CON-01 / stock_a_spider M12).
 --
 -- STATUS (2026-12-31): SUPERSEDED — 作废草案，禁止执行（G18）。
--- 用户已定权益走方案 A：新建独立表 stock_a_spider.equity_daily_env，旧表 equity_daily 冻结只读、不 ALTER。
+-- 用户已定权益走方案 A：新建独立表 public.equity_daily_env（database stock_a_spider / schema public；OP-B op-mybx7hkf-7b8b27 2026-12-31 已建表），旧表 equity_daily 冻结只读、不 ALTER。
 -- 权威 DDL 为 market_data docs/equity-env-schema-20261230.md §2（M283/M284 accepted 实现读写新表）。
 -- 本文件（S1：ALTER 旧 equity_daily 加 env 列 + 换 PK）与方案 A 及 M283/M284 互斥，仅留作历史记录；
 -- 不进 migrations/；任何情况下不得由 ops 执行。data-main 2026-12-31 标注（经 Proxy Main 转达 console-main G18）。
@@ -34,10 +34,10 @@
 BEGIN;
 
 -- 安全门（SUPERSEDED/G18，2026-12-31）：即使被误执行也立即中止事务，不执行下方任何历史 DDL。
--- 口径以 market_data docs/equity-env-schema-20261230.md §2 新表 stock_a_spider.equity_daily_env 为准。
+-- 口径以 market_data docs/equity-env-schema-20261230.md §2 新表 public.equity_daily_env（database stock_a_spider）为准。
 DO $$
 BEGIN
-    RAISE EXCEPTION '0003_equity_daily_env.sql is SUPERSEDED (G18) and must not be executed; use market_data/docs/equity-env-schema-20261230.md section 2 (new table stock_a_spider.equity_daily_env) instead.';
+    RAISE EXCEPTION '0003_equity_daily_env.sql is SUPERSEDED (G18) and must not be executed; use market_data/docs/equity-env-schema-20261230.md section 2 (new table public.equity_daily_env, database stock_a_spider) instead.';
 END;
 $$;
 

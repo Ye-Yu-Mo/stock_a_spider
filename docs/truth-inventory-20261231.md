@@ -1,8 +1,8 @@
 # stock_a_spider 文档真源盘点（第一轮）
 
-> **last_verified: 2027-01-01（M21 语境同步：README/PLAN/docs/index 的 `last_verified` 改 HEAD-agnostic 口径（代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态）；其余正文快照日期 2026-12-31；docs-only）**
+> **last_verified: 2027-01-01（M22 schema 命名校正：权益新表实为 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31 已建表，0 行）；M21 语境同步保持 HEAD-agnostic 口径（代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M22 状态）；其余正文快照日期 2026-12-31；docs-only）**
 > 范围：本仓跟踪的 README / PLAN / TODO / docs 文档（docs-only；不改代码/测试/schema/DDL；未 ssh、未走 ops）。
-> 执行：`plan@stock_a_spider`（M14，docs-only，`tdd: false`；item 242）；M15（docs-only；item 280）增补 `docs/index.md` 索引真源 + 权威/historical 文档头部标注（只改头部，正文未改）；M21（docs-only；audit item 341 FAIL-1）上下文对齐 HEAD-agnostic 口径 + 真源清单同步（PLAN v0.19→v0.20、M16–M21 TODO 行）。
+> 执行：`plan@stock_a_spider`（M14，docs-only，`tdd: false`；item 242）；M15（docs-only；item 280）增补 `docs/index.md` 索引真源 + 权威/historical 文档头部标注（只改头部，正文未改）；M21（docs-only；audit item 341 FAIL-1）上下文对齐 HEAD-agnostic 口径 + 真源清单同步（PLAN v0.19→v0.20、M16–M21 TODO 行）；M22（docs-only；item 365）OP-B 已建表回执后的表命名校正（`public.equity_daily_env` / database `stock_a_spider`）。
 > **文档索引真源 = `docs/index.md`**（M15 新建：主题→权威文档→last_verified→owner + 文档规则）；本文件是其下的第一轮 file 级盘点记录。
 > **重要**：本盘点只核验仓内文档/文件的相互一致性与仓内可查判据；**任何生产/线上事实（进程、cron、PG 行数、
 > 索引/DDL 是否已执行、retention 水位等）本轮均未验证 → 一律标「待 ops 只读确认」**，不得当作已验证事实。
@@ -14,17 +14,18 @@
 
 | 文件 | last_verified | 状态 | 权威指针 / 说明 |
 |---|---|---|---|
-| `README.md` | 2027-01-01 | current（顶部 `last_verified` 块为 M14 新增、M21 由 main 同步 HEAD-agnostic；其余为部署/配置/历史说明） | 顶部块 → `PLAN.md` v0.20、本清单、`docs/index.md`、`market_data/docs/equity-env-schema-20261230.md` §2；版本 `v0.7.0` 与 `Cargo.toml` 一致；结构树 M14 补齐 `lib.rs`/`symbol.rs`；线上部署/运行状态**待 ops 只读确认** |
-| `PLAN.md` | 2027-01-01 | current（v0.20；M21 HEAD-agnostic 小修 + v0.19 M16–M20 立项） | 本仓计划真源；顶部带 HEAD-agnostic `last_verified: 2027-01-01`（代码基线 `ebbd4c7`；HEAD 以 `git log -1` 为准；校验 `git rev-parse HEAD` + 本文件 M1–M21 状态）；里程碑状态以 `mpt-workflow status` / TODO 工具为准（M1–M8、M11–M15 已验收/提交；M10 planned 只读规划 v4；M16–M21 立项） |
-| `docs/index.md` | 2027-01-01 | current（**文档索引唯一真源**；M15 新建；M21 第 3 行/文档规则改 HEAD-agnostic + 索引同步） | 主题→权威文档→`last_verified`→owner + 文档规则（PLAN 状态真源 / handoff 冻结 / evidence 机器写入 / 历史归档口径 / HEAD-agnostic last_verified / 只改真源 / SUPERSEDED）；本文档清单为其下的 file 级盘点 |
+| `README.md` | 2027-01-01 | current（顶部 `last_verified` 块为 M14 新增、M21 由 main 同步 HEAD-agnostic；M22 权益新表命名校正 `public.equity_daily_env`（database `stock_a_spider`；OP-B 已建表）由 main 同步；其余为部署/配置/历史说明） | 顶部块 → `PLAN.md` v0.21、本清单、`docs/index.md`、`market_data/docs/equity-env-schema-20261230.md` §2；版本 `v0.7.0` 与 `Cargo.toml` 一致；结构树 M14 补齐 `lib.rs`/`symbol.rs`；线上部署/运行状态**待 ops 只读确认**；权益建表已有 OP-B 回执 `op-mybx7hkf-7b8b27`（2026-12-31T18:54:48Z exit 0：database `stock_a_spider` / schema `public` 建空表 `public.equity_daily_env`，14 列 / PK (trade_date, env_class, env_sub, market, account) / 2 CHECK / 0 行；旧表 `public.equity_daily` 未动 218 行；切写未执行） |
+| `PLAN.md` | 2027-01-01 | current（v0.21；M22 schema 命名校正（docs-only）+ M21 HEAD-agnostic 小修 + v0.19 M16–M20 立项） | 本仓计划真源；顶部带 HEAD-agnostic `last_verified: 2027-01-01`（代码基线 `ebbd4c7`；HEAD 以 `git log -1` 为准；校验 `git rev-parse HEAD` + 本文件 M1–M22 状态）；里程碑状态以 `mpt-workflow status` / TODO 工具为准（M1–M8、M11–M21 已验收/提交，M10 planned 只读规划 v4；M22 docs-only） |
+| `docs/index.md` | 2027-01-01 | current（**文档索引唯一真源**；M15 新建；M21 第 3 行/文档规则改 HEAD-agnostic + 索引同步；M22 权益新表命名/OP-B 建表回执同步） | 主题→权威文档→`last_verified`→owner + 文档规则（PLAN 状态真源 / handoff 冻结 / evidence 机器写入 / 历史归档口径 / HEAD-agnostic last_verified / 只改真源 / SUPERSEDED）；本文档清单为其下的 file 级盘点 |
 | `TODO-M14.md` | 2026-12-31 | historical（已验收/提交；M14 契约/验收记录） | `PLAN.md` § M14；本清单 |
 | `TODO-M15.md` | 2026-12-31 | historical（已验收/提交；M15 契约/验收记录） | `PLAN.md` § M15；`docs/index.md` |
 | `TODO-M16.md` … `TODO-M20.md` | 2027-01-01 | current / planned（audit item 309 P0/P1 TDD 修复；M16 implementing，M17–M20 planned） | `PLAN.md` § M16–M20；`docs/evidence/M16.jsonl`（进行中） |
 | `TODO-M21.md` | 2027-01-01 | current（本轮 docs-only 小修：文档基准 HEAD-agnostic） | `PLAN.md` § M21；`docs/index.md` |
-| `docs/truth-inventory-20261231.md` | 2027-01-01 | current（本文件；M21 增补） | 第一轮真源清单；后续盘点续写本文件或新增日期版 |
-| `docs/equity-daily-env-schema.md` | 2026-12-31 | **SUPERSEDED**（G18；历史/口径参考，M12 草案原文） | 权威 DDL/契约 = `market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `stock_a_spider.equity_daily_env`）+ `market_data/docs/equity-read-interface-20261230.md`；旧表 `equity_daily` 冻结只读、不 ALTER |
-| `docs/sql/0003_equity_daily_env.sql` | 2026-12-31 | **SUPERSEDED**（G18；禁止执行；含 fail-closed `RAISE EXCEPTION` 安全门） | 同上；不进 `migrations/`；任何执行都属误操作。生产 `equity_daily_env` 是否已建表**待 ops 只读确认**（方案 A DDL 由 market_data 另走 ops_request） |
-| `docs/sql/0003_equity_daily_env_rollback.sql` | 2026-12-31 | **SUPERSEDED**（G18；禁止执行；含 fail-closed `RAISE EXCEPTION` 安全门） | 同上；方案 A 回滚见 `market_data/docs/equity-env-schema-20261230.md` |
+| `TODO-M22.md` | 2027-01-01 | current（本轮 docs-only：权益新表 schema 命名校正 `public.equity_daily_env`（database `stock_a_spider`）；OP-B 已建表） | `PLAN.md` § M22；`docs/index.md` |
+| `docs/truth-inventory-20261231.md` | 2027-01-01 | current（本文件；M22 权益命名/OP-B 建表回执增补） | 第一轮真源清单；后续盘点续写本文件或新增日期版 |
+| `docs/equity-daily-env-schema.md` | 2027-01-01 | **SUPERSEDED**（G18；历史/口径参考，M12 草案原文；M22 头部指针命名校正） | 权威 DDL/契约 = `market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `public.equity_daily_env`——database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31 已建表）+ `market_data/docs/equity-read-interface-20261230.md`；旧表 `public.equity_daily` 冻结只读、不 ALTER |
+| `docs/sql/0003_equity_daily_env.sql` | 2027-01-01 | **SUPERSEDED**（G18；禁止执行；含 fail-closed `RAISE EXCEPTION` 安全门；M22 注释/指针命名校正，DDL 未改） | 同上；不进 `migrations/`；任何执行都属误操作。生产已建表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31T18:54:48Z exit 0：14 列 / PK (trade_date, env_class, env_sub, market, account) / 2 CHECK / 0 行；旧表 `public.equity_daily` 未动 218 行；切写未执行） |
+| `docs/sql/0003_equity_daily_env_rollback.sql` | 2027-01-01 | **SUPERSEDED**（G18；禁止执行；含 fail-closed `RAISE EXCEPTION` 安全门；M22 注释/指针命名校正，DDL 未改） | 同上；方案 A 回滚见 `market_data/docs/equity-env-schema-20261230.md` §2（DROP `public.equity_daily_env` 草稿，默认不执行） |
 | `docs/klines-tw-1m-index.md` | 2026-12-31 | current / 规划（M10 v4，**planned**；只读规划，未改 schema） | `PLAN.md` § M10；`docs/sql/0002_*`；索引 DDL 是否已执行、TW 1m `pg_retention` 清理是否正常**待 ops 只读确认**（12-15/12-16 过期日是否已删仍无日志证据，fail-closed） |
 | `docs/sql/0002_klines_tw_1m_idx.sql` | 2026-12-31 | ACTIVE DRAFT（待 ops 低峰 `ops_request→批准→ops_apply`；本轮未执行） | `docs/klines-tw-1m-index.md` §7 / `PLAN.md` § M10；生产索引状态**待 ops 只读确认** |
 | `docs/sql/0002_klines_tw_1m_idx_rollback.sql` | 2026-12-31 | ACTIVE（回滚/清理 INVALID 残留；本轮未执行） | 同上 |
@@ -65,7 +66,7 @@
 ## 3. 未决 / 待 ops 只读确认（不声称已验证）
 
 - 线上 spider 二进制 sha/进程、`spider_watch.sh` cron、`stock_a_spider_pg` 容器状态与 `ticks` 水位；
-- PG 中 `equity_daily`（冻结只读）/ `equity_daily_env`（方案 A 新表）是否存在、行数、writer/cron 状态；
+- PG 中 `public.equity_daily`（database `stock_a_spider`；旧表冻结只读；OP-B 回执基线 218 行）与 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31T18:54:48Z exit 0 已建空表：14 列 / PK / 2 CHECK / 0 行）的建表与基线行数已有 ops 回执；仍待 ops 只读确认：后续行数/水位、writer/cron 切写状态（切写未执行）；
 - `klines` TW 1m 部分覆盖索引（`idx_klines_tw_1m_ts_code`）是否已创建且 valid；TW 1m `pg_retention` 是否正常删除（12-15/12-16 过期日）；
 - Track C 切换后的 OP-S3 清理（旧二进制/配置、旧线）是否完成；M7 recorder 当前运行状态；
 - 以上均需 `ops@infra` 只读确认并回填 `infra/docs/evidence/OPS.jsonl` 后，再更新本清单。
@@ -75,3 +76,4 @@
 - 2026-12-31：第一轮盘点（M14，docs-only；item 242）——`README.md` 顶部 `last_verified` 块 + 结构树最小修正 + 本清单 + `PLAN.md` v0.17 / `TODO-M14.md`；不改代码/测试/schema/DDL，不 ssh/不部署/不 push。
 - 2026-12-31：M15 docs 真源收口（docs-only；item 280）——新建 `docs/index.md`（文档索引唯一真源：真源表 + 文档规则）；权威/现行文档头部加 `last_verified: 2026-12-31`（`PLAN.md`、`docs/a-online-frame-contract.md`、`a-online-client.md`、`a-online-track-c.md`、`a-online-recording.md`、`klines-tw-1m-index.md`；`README.md` M14 已有）；historical 文档头部加状态行（`a-online-inventory.md`、`a-online-switch.md`、`a-online-activation.md`、`a-online-s2-close-checklist.md`；`equity-daily-env-schema.md` + `docs/sql/0003_*` 已在 M13 标 SUPERSEDED）；本清单增补；`PLAN.md` v0.18 / `TODO-M15.md`；不删不搬文件、不改 `docs/evidence/*` 与 `docs/milestones/*`、不改代码/测试/schema/DDL，不 ssh/不部署/不 push。
 - 2027-01-01：M21 文档基准 HEAD-agnostic 小修（docs-only；audit item 341 FAIL-1）——`docs/index.md` 第 3 行/文档规则、`PLAN.md` 头部去写死 canonical HEAD `79b7118`，统一「代码基线 `ebbd4c7`（M12 离线实现；`git show --stat 79b7118` 为 M14 docs-only）；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；本清单增补 `TODO-M16..M21` 行与 README/PLAN/docs/index 口径；`README.md` 头部由 main 用 Edit 同步；不改代码/测试/schema/DDL、不动冻结 handoff/evidence、不 ssh/不部署/不 push。
+- 2027-01-01：M22 权益新表 schema 命名校正（docs-only；item 365）——OP-B `op-mybx7hkf-7b8b27`（2026-12-31T18:54:48Z exit 0）已在 leaf PG database `stock_a_spider` / schema `public` 建空表 `public.equity_daily_env`（14 列 / PK (trade_date, env_class, env_sub, market, account) / 2 CHECK / 0 行；旧表 `public.equity_daily` 未动 218 行；切写未执行）；校正 `stock_a_spider.equity_daily_env` 误读（易当成 schema）为 `public.equity_daily_env`（database `stock_a_spider` / schema `public`）；同步 `docs/equity-daily-env-schema.md` 头部指针、`docs/sql/0003_*` 注释/指针（DDL 未改、fail-closed RAISE 门保留）、本清单、`docs/index.md`、`PLAN.md` v0.21；`README.md` 顶部块由 main 用 Edit 同步；不改代码/测试/DDL、不动既有 evidence/handoff、不 ssh/不部署/不 push。
