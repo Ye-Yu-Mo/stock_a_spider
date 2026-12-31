@@ -1,7 +1,13 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> last_verified: 2026-12-31（v0.18；M15 docs 真源收口；生产/线上状态未验证的一律「待 ops 只读确认」）
-> 状态：**v0.18，2026-12-31**，`plan@stock_a_spider` 更新；**v0.18 / 新增 M15（docs 真源收口：`docs/index.md` 索引真源 + 头部 `last_verified`/历史状态标注，docs-only）**——
+> last_verified: 2027-01-01（v0.19；M16–M20 代码自审 P0/P1 修复立项；生产/线上状态未验证的一律「待 ops 只读确认」）
+> 状态：**v0.19，2027-01-01**，`plan@stock_a_spider` 更新；**v0.19 / 新增 M16–M20（用户 @everyone 代码自审 item 309 的 P0/P1 缺陷修复；TDD lane；不 push/不部署）**——
+> 依据：data-main 2027-01-01 派单（audit item 309，只读审计确认缺陷；按源码复核 file:line）：**P0 #1** SHM writer epoch 重启/seq 复位丢新 epoch 帧（M16）；
+> **P1 #2** `finalize_day` 按 `bar.ts` 过滤把 W1/Month1 提前收口（M17）；**P1 #3** `parse_f64` 空/`-`→0.0 且 pipeline 不校验 price>0 污染 bar/SHM（M18）；
+> **P1 #4** Close 分支 finalize/retention 无超时 + PgPool 无 acquire/statement_timeout 可永久阻塞主循环（M19）；
+> **P1 #5** 东财第三源串行 N 次 HTTP 在 800ms 共享预算下必超时（M20）。每项一 M、一 TDD lane（red→green→verify→accept→commit_request→data-main 批准→本地 commit，不 push）；
+> **不做 P2**（audit P2 清单未随派单附原文，仅在 TODO 登记「不做」，另批）。
+> v0.18 / 新增 M15（docs 真源收口：`docs/index.md` 索引真源 + 头部 `last_verified`/历史状态标注，docs-only）——
 > 用户 2026-12-31 晚指示（item 280，data-main 派发；audit 连续 FAIL 均为文档真源类）：① 新增 `docs/index.md`
 > （文档索引唯一真源：主题→权威文档→`last_verified`→owner + 文档规则段）；② 权威/现行文档头部加
 > `last_verified: 2026-12-31`（`PLAN.md`、`docs/a-online-frame-contract.md`、`a-online-client.md`、`a-online-track-c.md`、
@@ -48,8 +54,8 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.18
-> v0.18（2026-12-31）：新增 M15（docs 真源收口；`docs/index.md` 索引真源 + 权威文档头部 `last_verified: 2026-12-31` + historical 文档头部状态行；
+> 版本：v0.19
+> v0.19（2027-01-01）：新增 M16–M20（audit item 309 P0/P1 TDD 修复）；v0.18（2026-12-31）：新增 M15（docs 真源收口；`docs/index.md` 索引真源 + 权威文档头部 `last_verified: 2026-12-31` + historical 文档头部状态行；
 > `docs/truth-inventory-20261231.md` 增补；`TODO-M15.md`；docs-only，不改代码/测试/schema/DDL/不执行 DDL/不 push）。
 > v0.17（2026-12-31）：新增 M14（README/归档文档真源盘点第一轮；`README.md` 顶部 `last_verified` 块 + 最小事实修正；
 > `docs/truth-inventory-20261231.md` 清单；`TODO-M14.md`；docs-only，不改代码/测试/schema/DDL/不执行 DDL/不 push）。
@@ -214,6 +220,11 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M13 | G18 SUPERSEDED 标注 0003 equity DDL 草案（docs-only） | 旧 S1/0003 ALTER 草案作废、指向 market_data 方案 A 新表 `equity_daily_env` DDL；防误执行安全门；文档/工作区收口 |
 | M14 | README/归档文档真源盘点第一轮（docs-only，item 242） | README 顶部 `last_verified` 块与真源指针；`docs/truth-inventory-20261231.md` 清单（状态/权威指针；生产状态待 ops 只读确认）；不改代码/测试/schema |
 | M15 | docs 真源收口（docs-only，item 280） | 新增 `docs/index.md` 文档索引唯一真源（真源表 + 文档规则）；权威/现行文档头部 `last_verified: 2026-12-31`；historical 文档头部状态行；`docs/truth-inventory-20261231.md` 增补；不改代码/测试/schema/DDL |
+| M16 | P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD；audit item 309） | epoch 变更清环（write_count/dropped=0、槽清零）+ 旧 reader Stale / reopen 清 cursor 契约；修重启/热切换后 `read_since(0, SymbolId(1))` 丢新帧 |
+| M17 | P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD；audit item 309） | 只 finalize 归属当日的 M1–M60/D1；W1/Month1 走 rollover/`finalize_all`；日关闭标记不丢；周一 finalize 不含 W1 |
+| M18 | P1 #3 price≤0 行情污染 bar/SHM（TDD；audit item 309） | pipeline 对 price 缺失/非有限/≤0 按 stale 跳过（无帧无 PG 无 bar）；aggregator 防御；`LAST_MISSING` 口径含 ≤0；停牌 0 价不建/不改 bar |
+| M19 | P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD；audit item 309） | `run_close_step` 超时（warn/retry 不 mark）+ `close_task_timeout_ms`；`psql.acquire_timeout_ms/statement_timeout_ms`；never-returning stub 下循环继续推进 |
+| M20 | P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD；audit item 309） | 并发请求保持顺序 + 首错/缺失早退 abort；5 标的 × 200ms 延迟在 800ms 预算内完成 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -715,6 +726,64 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
+### M16 — P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD）
+
+> 2027-01-01 · audit item 309（data-main 派发；用户 @everyone 代码自审）P0 #1。源码复核：`src/publisher.rs:163-168,299-304`（每 epoch `seqs` 清空、seq 从 1 起）
+> + `src/shm.rs:330-353`（几何匹配复用 ring、保留 write_count/槽内容）+ `src/shm.rs:668-684`（`read_since` 混扫旧+新帧，新 epoch seq≤旧 cursor/expected 被 `continue` 丢弃）。
+> **Linus 式方案（最少特例）**：epoch 变更即新 epoch 独占 ring——`ShmWriter::create` 复用分支写 `epoch+1` 且 `write_count=0/dropped=0` 并清零全部槽头（旧 epoch 帧不可见）；seq 仍每 epoch 从 1 起；
+> header 64B 布局不变（不用 reserved）；`read_since` 扫描逻辑不改（epoch 隔离由写者重置保证）；旧 reader 仍 `Stale`，按既有契约 reopen + cursor 清零。
+
+- 交付物：`src/shm.rs`（create 复用分支清环）+ `src/publisher.rs`（如注释需同步；不改 seq 逻辑）+ 测试（新 `tests/shm_epoch_restart.rs` 非 PG；更新 `tests/shm_ring.rs` 旧契约断言、`tests/shm_publish_integration.rs` 重启测试）+ 文档 `docs/a-online-client.md` §1.3/§3.4。
+- 验收：重启（同 root 再 `Publisher::new`）与热切换（`set_enabled(false→true)`）后 `read_since(0, SymbolId(1))` 返回新 epoch 帧（seq=1、新值/新 ts）且仅本 epoch 帧；旧 reader 持旧 cursor 调 `read_since` 返回 `Stale{旧,新}`；reopen + cursor=0 拿全量新帧；`write_count` 新 epoch 从 0 计；`symbols_sha`/符号表 append-only 不变。
+- 不做：不改帧格式/64B header 布局；不改 Python 扫描逻辑（`tests/python/test_trade_cn_shm.py` 全量回归绿）；不改符号表；不部署/不 push。
+
+### M17 — P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD）
+
+> 2027-01-01 · audit item 309 P1 #2。源码复核：`src/kline.rs:202-218`（`bar.ts ∈ [day_start, day_start+DAY)` 即收），W1/Month1 的 ts=周/月起点，
+> 周一/1 号落在窗口 → 被提前 finalize 移除、随后被新 bar 覆盖；`src/kline.rs:280-303`（`bar_start_for`）。
+> **方案**：`finalize_day_with_symbols` 只收「归属该交易日」的 bar：period ∈ {M1,M5,M15,M30,M60,D1} 且 `bar.ts ∈ [day_start, day_start+DAY)`；
+> W1/Month1 不收（走 `feed` 新周期首个样本 rollover，或 `finalize_all` 收尾）；`closed_days` 对当日在 `self.bars` 有任意 bar 的标的都插 `(symbol, day_start)`（收盘后同日样本仍被忽略，含只配 W1/Month1 的标的）。
+
+- 交付物：`src/kline.rs` + 新测试 `tests/kline_finalize.rs`（非 PG）。
+- 验收：周一 `finalize_day(周一零点)` 不含 W1 bar（只含 M1/D1 等）；W1 bar 保持 active；周一晚些样本被 closed 忽略；周二样本更新同一 W1；下周一开盘首个样本 rollover 才收上周 W1（ts=上周一）；
+  Month1 同理（1 号 finalize 不含 Month1）；仅 `[W1]`/`[Month1]` 配置下 `finalize_day` 返回空但当日 closed 标记生效；D1 与 `finalize_all` 回归不变。
+- 不做：不引入交易日历/不按「周五收盘」提前收 W1（保持 rollover 语义）；不改 scheduler/pipeline。
+
+### M18 — P1 #3 price≤0 行情污染 bar/SHM（TDD）
+
+> 2027-01-01 · audit item 309 P1 #3。源码复核：`src/source/mod.rs:125-132`（空/`-`→0.0，停牌语义保留）；`src/pipeline.rs` 只判日期 stale，未校验 price>0，
+> 0 价进入 `KlineAggregator`（`src/kline.rs` `start_bar/feed` 用 `quote.price.expect`）→ 0 价 bar 与 SHM `last_e8=0`；`src/publisher.rs:406-408` `LAST_MISSING` 只判 None/非有限。
+> **方案**：pipeline 是校验边界——`quote.price` 缺失/非有限/≤0 → 按 stale 跳过（`stats.stale+=1`；无 SHM quote/tick/bar 帧、不喂 aggregator、不推进 serial/volume、不写 PG）；
+> aggregator `feed` 防御性忽略无效价样本（返回空、不改/不建 bar）；`build_quote` `LAST_MISSING` 口径扩为 price 缺失/非有限/≤0（直接调用 publisher 时语义一致）。源 `parse_f64` 不改（停牌 0 价解析保留）。
+
+- 交付物：`src/pipeline.rs`（校验 + `CycleStats.stale` 注释）、`src/kline.rs`（feed 防御）、`src/publisher.rs`（LAST_MISSING 口径）、新测试 `tests/kline_price_guard.rs`（非 PG）+ `tests/pipeline_price_validation.rs`（PG `#[ignore]`：零价标的不发帧/不写 PG、`stale` 计数、有效标的照常；`... --ignored` 本地 PG 实跑）+ 必要时 `docs/a-online-frame-contract.md` flags 口径。
+- 验收：price=0 / 负数 / NaN / None 样本不建 bar、不改已有 bar、不 rollover；随后有效样本正常建 bar；pipeline 中零价标的 `stale+=1` 且无帧无 PG；`LAST_MISSING` 对 price≤0 置位；停牌 `-`→0.0 解析既有测试仍绿。
+- 不做：不改 `parse_f64`、不改源解析字段语义、不新增 `CycleStats` 字段（复用 `stale`）、不改帧结构。
+
+### M19 — P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD）
+
+> 2027-01-01 · audit item 309 P1 #4。源码复核：`src/main.rs:228-264`（Close 分支 `finalize_day`/`run_retention` 无 timeout）+ `src/db.rs:67-70`（`PgPoolOptions` 无 `acquire_timeout`/`statement_timeout`）。
+> **方案**：lib 新增 `pipeline::{CloseStep, run_close_step}` 包装 `tokio::time::timeout`；main Close 分支两处调用走该包装（Done→mark；TimedOut/Failed→warn 不 mark，下一轮按 `close_tasks_pending` 重试）；
+> 配置新增 `close_task_timeout_ms`（默认 30000，热更新安全参数）与 `psql.acquire_timeout_ms`（默认 5000）/`psql.statement_timeout_ms`（默认 10000，结构参数）；
+> `Db::connect_with_timeouts` 配 `acquire_timeout` + 连接 `SET statement_timeout`；`Db::connect` 保留默认值。
+
+- 交付物：`src/config.rs`、`src/db.rs`、`src/pipeline.rs`、`src/main.rs`、`config.toml.example`；新测试 `tests/close_timeout.rs`（非 PG：never-returning stub 超时 + 主循环 Close 重试推进）、`tests/db_timeouts.rs`（PG `#[ignore]`：statement_timeout 生效/中断 `pg_sleep`、占满池后 acquire 超时）；`tests/config_reload.rs`（如需同步新字段热更新断言）。
+- 验收：`run_close_step(50ms, pending())` <500ms 返回 `TimedOut`；脚本化 stub（前两轮 pending、第三轮 Ok）3 轮在有限时间推进并仅第三轮 mark 成功；`close_tasks_pending` 超时/失败为 true；
+  `Db::connect_with_timeouts(120ms)` 下 `SELECT current_setting('statement_timeout')` 含 `120ms` 且 `pg_sleep(1)` 快速 Err、后续查询恢复；池占满后 acquire 约 acquire_timeout 超时；配置默认/非法/热更新符合契约；取消安全（超时 drop 后重试依赖现有 finalized 幂等与 PG upsert 幂等）。
+- 不做：不改 `Pipeline` 的 PG 写语义/事务边界；不改 `Db` 公开方法既有签名语义；不改调度时段；不部署/不 push。
+
+### M20 — P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD）
+
+> 2027-01-01 · audit item 309 P1 #5。源码复核：`src/source/eastmoney.rs:55-102`（`for symbol { fetch_one.await }` 串行）+ `src/source/fallback.rs:184-195`（每源共享 `source_timeout_ms=800` 预算）：≥4 只必被取消。
+> **方案**：`EastmoneySource::fetch_quotes_inner` 并发发起全部单只请求（`tokio::task::JoinSet`，每标的一 task），按请求 `symbols` 顺序组装结果；
+> 任一标的 `Err` 或 `Ok(None)`（缺标的 → 批量 `Unavailable`）即 `abort_all` 早退返回（不等待慢请求，fallback 立即切下一源）；空请求不发 HTTP；不引新依赖（tokio 已有 rt/time）。
+
+- 交付物：`src/source/eastmoney.rs`、`src/source/mod.rs`（模块注释同步「单只循环」→并发）、新测试 `tests/eastmoney_concurrency.rs`（wiremock，非 PG）。
+- 验收：5 标的 × 200ms 延迟在 `FallbackChain` `source_timeout_ms=800` 下 `fetch_quote_data` 返回 Ok(5) 且耗时 <800ms（red：串行 ~1000ms 超时 Err）；乱序延迟下结果顺序==请求顺序；1 个 500 + 另 1 个 3s 延迟 → <1s 返回 Err（早退）；1 个 `data:null` + 另 1 个 3s 延迟 → <1s 返回 `Unavailable`；既有 eastmoney/fallback/three_source 测试全绿。
+- 不做：不换东财批量端点（`ulist.np` 解析/字段不在本 M）；不改 `source_timeout_ms` 默认值/FallbackChain 预算语义；不改东财解析字段。
+
+---
+
 ## 5. 顺序与依赖
 
 1. **M1** 必须先行：它决定 main 上是否有正确部署资产；M2 的改动也需要一条可信的
@@ -743,6 +812,9 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 12. **M15（2026-12-31，item 280）**：docs 真源收口（docs-only）——新增 `docs/index.md`（文档索引唯一真源：真源表 + 文档规则）；
    权威/现行文档头部 `last_verified: 2026-12-31`；historical 文档头部状态行（原位，不搬家）；`docs/truth-inventory-20261231.md` 增补；
    PLAN v0.18；不改代码/测试/schema/DDL，不动 evidence/milestones，不 ssh/不部署/不 push。
+13. **M16–M20（2027-01-01，audit item 309 P0/P1）**：按序各自独立 TDD lane（red→green→verify→accept→commit_request→data-main 批准→本地 commit，不 push）：
+    M16 P0 #1 SHM epoch 清环；M17 P1 #2 finalize_day 排除 W1/Month1；M18 P1 #3 price≤0 校验；M19 P1 #4 close/pool 超时；M20 P1 #5 东财并发。
+    **P2 项本轮不做**（audit P2 清单未随派单附原文，待 data-main 提供另立 M）。
 
 ---
 
@@ -802,3 +874,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.16 | 2026-12-31 | 新增 M13（G18）：M12 的 S1/0003 ALTER 草案整体 SUPERSEDED（方案 A 新表 `equity_daily_env` 为准，权威 DDL 见 `market_data/docs/equity-env-schema-20261230.md` §2）；`docs/equity-daily-env-schema.md` + `docs/sql/0003_*` 标 SUPERSEDED 并加 SQL fail-closed 安全门；`TODO-M13.md`；docs-only/不改 schema/不执行 DDL/不删历史文件/不 push |
 | v0.17 | 2026-12-31 | 新增 M14（item 242）：README 顶部 `last_verified: 2026-12-31` 块与真源指针 + 结构树最小修正；新增 `docs/truth-inventory-20261231.md` 第一轮真源清单（状态/权威指针；生产状态「待 ops 只读确认」）；`TODO-M14.md`；docs-only/不改代码/测试/schema/DDL/不执行 DDL/不删历史文件/不 push |
 | v0.18 | 2026-12-31 | 新增 M15（item 280）：新增 `docs/index.md` 文档索引唯一真源（主题→权威文档→`last_verified`→owner + 文档规则）；权威/现行文档头部加 `last_verified: 2026-12-31`（PLAN、Track C `a-online-*`、`klines-tw-1m-index.md`）；historical 文档头部加状态行（`a-online-inventory/switch/activation/s2-close-checklist`）；`docs/truth-inventory-20261231.md` 增补；`TODO-M15.md`；docs-only/不改代码/测试/schema/DDL/不删不搬文件/不动 evidence 与 milestones/不 push |
+| v0.19 | 2027-01-01 | 新增 M16–M20（audit item 309 P0/P1，TDD lane）：M16 P0 #1 SHM epoch 清环/seq 复位（`src/shm.rs`）；M17 P1 #2 `finalize_day` 排除 W1/Month1（`src/kline.rs`）；M18 P1 #3 price≤0 校验（`src/pipeline.rs`/`kline.rs`/`publisher.rs`）；M19 P1 #4 close/pool 超时（`src/main.rs`/`db.rs`/`config.rs`/`pipeline.rs`）；M20 P1 #5 东财并发早退（`src/source/eastmoney.rs`）；`TODO-M16..M20.md`；P2 不做仅登记 |
