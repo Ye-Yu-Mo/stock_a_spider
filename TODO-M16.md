@@ -44,6 +44,7 @@ phase: P3
 - **影响文件**:
   - `src/shm.rs`
   - `src/publisher.rs`
+  - `src/frame.rs`（仅 clippy 0.1.101 `manual_range_patterns` 等价 lint 改写：`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`，2 处；不改语义/帧格式/64B header；Q-stock_a_spider-M16-001 裁定 A）
   - `tests/shm_ring.rs`
   - `tests/shm_publish_integration.rs`
   - `tests/shm_epoch_restart.rs`（新，非 PG 复现）
@@ -54,7 +55,7 @@ phase: P3
   - `TODO-M16.md`
   - `PLAN.md`
 
-> 不改 `src/frame.rs`（帧格式/64B header 布局不变）、`python/trade_cn_shm.py`（扫描逻辑不改；Python 全量测试必须绿）、`src/symbol_table.rs`、`Cargo.toml`/`Cargo.lock`（不引新依赖）、`migrations/**`、`config.toml.example`、其它仓；不部署/不 ssh/不 push。
+> 不改 `src/frame.rs` 语义/帧格式/64B header 布局（仅允许 Q-M16-001 裁定的 2 行 clippy 等价 lint 改写 `b'0'..=b'3'`）、`python/trade_cn_shm.py`（扫描逻辑不改；Python 全量测试必须绿）、`src/symbol_table.rs`、`Cargo.toml`/`Cargo.lock`（不引新依赖）、`migrations/**`、`config.toml.example`、其它仓；不部署/不 ssh/不 push。
 
 ## 2. 任务
 
@@ -64,7 +65,7 @@ phase: P3
   - 热切换：`Publisher::set_enabled(false)` → `publish_*` 无帧（既有语义）→ `set_enabled(true)`（epoch+1 清环）→ 新帧 `read_since(0, ...)` 可见且不含旧 epoch 帧；
   - 更新 `tests/shm_ring.rs` 重启用例与 `tests/shm_publish_integration.rs` 重启用例（契约 7）；red 证据必须失败（当前 `src/shm.rs` 保留旧 write_count/槽 → 新帧被旧帧遮蔽/丢帧）；记录 handoff；
   - 运行 red evidence：`TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test --locked --test shm_epoch_restart`（非 PG 必失败即 red）+ PG 测试（可选本地 `--ignored`）。
-- [ ] **T2（todo，green）**：最小改 `src/shm.rs` `ShmWriter::create` 复用分支（契约 1）；同步 `src/publisher.rs` 文档注释（如需）；同步 `docs/a-online-client.md` / `docs/a-online-frame-contract.md` 漂移句（契约 6）；不改 `read_since` 逻辑与帧格式；使 T1 全部测试转绿；`cargo fmt`；`evidence_run` 记录 green 证据；`milestone_complete`。
+- [ ] **T2（todo，green）**：最小改 `src/shm.rs` `ShmWriter::create` 复用分支（契约 1）；同步 `src/publisher.rs` 文档注释（如需）；同步 `docs/a-online-client.md` / `docs/a-online-frame-contract.md` 漂移句（契约 6）；不改 `read_since` 逻辑与帧格式；**Q-M16-001 裁定 A**：`src/frame.rs:496,564` 2 行 clippy 等价 lint 改写（`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`，语义/帧格式不变），使回归命令 `cargo clippy --locked --all-targets -- -D warnings` 原样 exit 0；使 T1 全部测试转绿；`cargo fmt`；`evidence_run` 记录 green 证据（含回归命令）；`milestone_complete`。
 - [ ] **T3（test，verify）**：复跑验收测试 + 全量回归 + Python 客户端测试 + clippy/fmt（回归命令），记录 verify 证据；报告 plan。
 
 ## 3. 验收标准
