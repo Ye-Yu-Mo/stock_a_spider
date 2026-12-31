@@ -231,7 +231,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M16 | P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD；audit item 309） | epoch 变更清环（write_count/dropped=0、槽清零）+ 旧 reader Stale / reopen 清 cursor 契约；修重启/热切换后 `read_since(0, SymbolId(1))` 丢新帧（**已提交/已合并 e8a6a682**，approval ap-mybwm7w9-558584；post-merge E19/E20 exit 0） |
 | M17 | P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD；audit item 309） | 只 finalize 归属当日的 M1–M60/D1；W1/Month1 走 rollover/`finalize_all`；日关闭标记不丢；周一 finalize 不含 W1（**已提交/已合并 bea2351e**，lane commit 0663f6ea / approval ap-myby3g6o-972c20；post-merge E13/E14 exit 0） |
 | M18 | P1 #3 price≤0 行情污染 bar/SHM（TDD；audit item 309） | pipeline 对 price 缺失/非有限/≤0 按 stale 跳过（无帧无 PG 无 bar）；aggregator 防御；`LAST_MISSING` 口径含 ≤0；停牌 0 价不建/不改 bar |
-| M19 | P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD；audit item 309） | `run_close_step` 超时（warn/retry 不 mark）+ `close_task_timeout_ms`；`psql.acquire_timeout_ms/statement_timeout_ms`；never-returning stub 下循环继续推进 |
+| M19 | P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD；audit item 309） | `run_close_step` 超时（warn/retry 不 mark）+ `close_task_timeout_ms`；`psql.acquire_timeout_ms/statement_timeout_ms`；never-returning stub 下循环继续推进（**已提交/已合并 3af54d44**，lane commits cddd9045 + 5559b07（TODO 冲突标记修） / approvals ap-mybyete7-6cd1e2 + ap-mybykd68-b7ffb8；post-merge E19 exit 0） |
 | M20 | P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD；audit item 309） | 并发请求保持顺序 + 首错/缺失早退 abort；5 标的 × 200ms 延迟在 800ms 预算内完成（**已提交/已合并 92409ad7**，lane commit 2a27ff90 / approval ap-myby3id4-8f3a81；post-merge E11/E12 exit 0） |
 | M21 | 文档基准 HEAD-agnostic 小修（docs-only；audit item 341 FAIL-1） | `docs/index.md:3` 去写死 canonical HEAD `79b7118`；统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验 `git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；文档规则/索引/truth-inventory/PLAN 同步；`README.md` 由 main 同步；不改代码/测试 |
 
@@ -773,6 +773,7 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ### M19 — P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD）
 
+> **状态：已验收/已提交/已合并**（lane `stock_a_spider-M19-cef363` commits `cddd9045` + `5559b07`（TODO 冲突标记修）；merge commit `3af54d4423e886f83b7919b071c31079e7397795`；approvals `ap-mybyete7-6cd1e2` + `ap-mybykd68-b7ffb8`；lane released；post-merge E19 scoped 回归 + PG db_timeouts exit 0；品味评分 🟢；测试 re-baseline：acquire 1500ms/connect 重试 3 次/上界 6000ms、statement_timeout pg_sleep(3)+上界 2500ms）。
 > 2027-01-01 · audit item 309 P1 #4。源码复核：`src/main.rs:228-264`（Close 分支 `finalize_day`/`run_retention` 无 timeout）+ `src/db.rs:67-70`（`PgPoolOptions` 无 `acquire_timeout`/`statement_timeout`）。
 > **方案**：lib 新增 `pipeline::{CloseStep, run_close_step}` 包装 `tokio::time::timeout`；main Close 分支两处调用走该包装（Done→mark；TimedOut/Failed→warn 不 mark，下一轮按 `close_tasks_pending` 重试）；
 > 配置新增 `close_task_timeout_ms`（默认 30000，热更新安全参数）与 `psql.acquire_timeout_ms`（默认 5000）/`psql.statement_timeout_ms`（默认 10000，结构参数）；
