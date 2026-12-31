@@ -1,6 +1,6 @@
 ---
-sha: 9ec06c90ffc7c2986d3dd6834a7462a1e74066e2
-status: planned
+sha: a53733da4fd3e6f44bb3c243244a8059ef7c6fff
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -50,12 +50,12 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] 周一 `finalize_day(周一零点)` 不含 W1 bar，只收 M1/D1 等归属当日 bar；W1 bar 保持 active 且数据未被早收/覆盖。
-- [ ] 周二样本更新同一 W1；下周一 rollover 才收上周 W1（`ts=上周一`，含整周数据）。
-- [ ] Month1 在 1 号 finalize 不被早收；下月首个样本 rollover 才收上月 Month1。
-- [ ] 只配 `[W1]`/`[Month1]` 时 `finalize_day` 返回空且当日 `closed_days` 标记生效（同日样本被忽略）；`finalize_all` 仍收全部。
-- [ ] D1 与 intraday 收口语义不变；无其它源码/文档改动；`git diff` 仅影响文件；编辑来源合规（§6.15）。
-- [ ] 回归命令 exit 0；`scope_check(M17)` PASS；不 push。
+- [x] 周一 `finalize_day(周一零点)` 不含 W1 bar，只收 M1/D1 等归属当日 bar；W1 bar 保持 active 且数据未被早收/覆盖。
+- [x] 周二样本更新同一 W1；下周一 rollover 才收上周 W1（`ts=上周一`，含整周数据）。
+- [x] Month1 在 1 号 finalize 不被早收；下月首个样本 rollover 才收上月 Month1。
+- [x] 只配 `[W1]`/`[Month1]` 时 `finalize_day` 返回空且当日 `closed_days` 标记生效（同日样本被忽略）；`finalize_all` 仍收全部。
+- [x] D1 与 intraday 收口语义不变；无其它源码/文档改动；`git diff` 仅影响文件；编辑来源合规（§6.15）。
+- [x] 回归命令 exit 0；`scope_check(M17)` PASS；不 push。
 
 - **测试命令**: `cargo test -p stock_a_spider --locked --test kline_finalize --lib kline`
 - **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets`
@@ -76,3 +76,10 @@ evidence_run(command="<回归命令>", milestone="M17")
 ## 6. 提交与交付
 
 - lane 内 `commit_request(repo="stock_a_spider", message="fix(M17): P1 #2 finalize_day 只收归属当日 bar（M1–M60/D1），W1/Month1 走 rollover/finalize_all + closed_days 覆盖全标的（TDD；evidence）", files=[...])` → data-main 批准 → `commit` → main `lane_merge`（不 push）。
+
+## 验收记录
+
+- 2026-12-31T18:51:45.035Z **通过** by plan — head a53733da (dirty)
+  - 依据: git diff --check && echo DIFF_CHECK_OK && shasum -a 256 tests/kline_finalize.rs && echo '--- git diff --stat ---' && git diff --stat && echo '--- frame numstat ---' && git diff --numstat -- src/frame.rs && echo '--- status ---' && git status --porcelain=v1 --untracked-files=all && echo '--- frame diff ---' && git diff -- src/frame.rs (exit 0)
+  - 说明: Linus 🟢 好品味：新增 `bar_is_due_for_day`（ts 归属当日 且 period ∈ {M1,M5,M15,M30,M60,D1}），W1/Month1/Unspecified 不再被 finalize_day 早收，保持 active 走既有 feed rollover/finalize_all；closed_days 改为对 self.bars 全部标的打标（不依赖 due 命中），消除「只配 W1/Month1 时不关闭当日」特例；不改 bar_start_for/feed/finalize_all/scheduler。致命问题：无。证据：red E1 exit=101（4F/1P）→ fmt-only drift 已由 plan handoff_note 重接受（sha 0f4009cd→76a47d2d，仅 3 处折行）→ green E7 5/5 exit=0 + E8 原样回归 exit=0 → verify E9 5/5、E10 lib kline 5、E11 原样回归 exit=0、E12 hash 76a47d2d 一致 + scope_check PASS；src/frame.rs 仅 2 行等价 clippy lint（Q-M17-001=1A+2A）。
+

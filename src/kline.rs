@@ -199,20 +199,31 @@ impl KlineAggregator {
     }
 
     /// 收盘 finalize，同时返回标的，供落库使用。
+    ///
+    /// 只收归属该交易日（`bar.ts ∈ [day_start, day_start + DAY_MS)`）且周期 ≤ 1 天
+    /// （M1–M60/D1）的 bar；W1/Month1 保持 active，由 `feed` 新周期首个样本 rollover
+    /// 或 `finalize_all` 收口。凡当前有任意 bar 的标的都标记该日已关闭。
     pub fn finalize_day_with_symbols(&mut self, day_start: i64) -> Vec<(Symbol, Kline)> {
+        let symbols = self
+            .bars
+            .keys()
+            .map(|(symbol, _)| symbol.clone())
+            .collect::<HashSet<_>>();
         let keys = self
             .bars
             .iter()
-            .filter(|(_, bar)| bar.ts >= day_start && bar.ts < day_start + DAY_MS)
+            .filter(|(_, bar)| bar_is_due_for_day(day_start, bar))
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
 
         let mut finalized = Vec::new();
         for key in keys {
             if let Some(bar) = self.bars.remove(&key) {
-                self.closed_days.insert((bar.symbol.clone(), day_start));
                 finalized.push((bar.symbol.clone(), bar.to_kline()));
             }
+        }
+        for symbol in symbols {
+            self.closed_days.insert((symbol, day_start));
         }
         finalized
     }
@@ -248,6 +259,17 @@ impl KlineAggregator {
         };
         self.bars.insert((symbol, period), bar);
     }
+}
+
+/// `finalize_day` 的 due 判据：bar 起点归属该交易日，且周期不超过 1 天。
+/// W1/Month1（及 Unspecified）不在此收口，保持 active 走 rollover / `finalize_all`。
+fn bar_is_due_for_day(day_start: i64, bar: &Bar) -> bool {
+    let in_day = bar.ts >= day_start && bar.ts < day_start + DAY_MS;
+    let at_most_one_day = matches!(
+        bar.period,
+        Period::M1 | Period::M5 | Period::M15 | Period::M30 | Period::M60 | Period::D1
+    );
+    in_day && at_most_one_day
 }
 
 /// 东八区某 epoch ms 的当日零点。
