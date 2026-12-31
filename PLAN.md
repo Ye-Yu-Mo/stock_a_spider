@@ -1,12 +1,19 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> last_verified: 2027-01-01（v0.19；M16–M20 代码自审 P0/P1 修复立项；生产/线上状态未验证的一律「待 ops 只读确认」）
+> last_verified: 2027-01-01（v0.20；M21 文档基准 HEAD-agnostic 小修 + M16–M20 代码自审 P0/P1 修复立项；代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + 本文件 M1–M21 状态；生产/线上状态未验证的一律「待 ops 只读确认」）
 > 状态：**v0.19，2027-01-01**，`plan@stock_a_spider` 更新；**v0.19 / 新增 M16–M20（用户 @everyone 代码自审 item 309 的 P0/P1 缺陷修复；TDD lane；不 push/不部署）**——
 > 依据：data-main 2027-01-01 派单（audit item 309，只读审计确认缺陷；按源码复核 file:line）：**P0 #1** SHM writer epoch 重启/seq 复位丢新 epoch 帧（M16）；
 > **P1 #2** `finalize_day` 按 `bar.ts` 过滤把 W1/Month1 提前收口（M17）；**P1 #3** `parse_f64` 空/`-`→0.0 且 pipeline 不校验 price>0 污染 bar/SHM（M18）；
 > **P1 #4** Close 分支 finalize/retention 无超时 + PgPool 无 acquire/statement_timeout 可永久阻塞主循环（M19）；
 > **P1 #5** 东财第三源串行 N 次 HTTP 在 800ms 共享预算下必超时（M20）。每项一 M、一 TDD lane（red→green→verify→accept→commit_request→data-main 批准→本地 commit，不 push）；
 > **不做 P2**（audit P2 清单未随派单附原文，仅在 TODO 登记「不做」，另批）。
+> v0.20 / 新增 M21（docs-only 小修：文档基准 HEAD-agnostic；audit-main draw `20261231T180531Z-a85773` FAIL-1；data-main 2027-01-01 派单）——
+> audit FAIL-1：`docs/index.md:3` 写死 canonical HEAD `79b7118`（实际 HEAD `a53733d`）。实核 `git show --stat 79b7118`：M14 为
+> docs-only；main 上最后改代码的提交是 `ebbd4c7`（M12 离线实现，经 08f2c46 合入）。本 M 统一 HEAD-agnostic 口径：
+> 「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；
+> `docs/index.md` 第 3 行 + 文档规则去 canonical HEAD 硬编码 + 索引表同步；`docs/truth-inventory-20261231.md` 增补；
+> `README.md` 顶部块由 main 用 Edit 同步（plan ACL 不可写 README）；`TODO-M21.md`；不改代码/测试/schema/DDL、不改冻结
+> handoff/evidence、不 ssh/不部署/不 push。
 > v0.18 / 新增 M15（docs 真源收口：`docs/index.md` 索引真源 + 头部 `last_verified`/历史状态标注，docs-only）——
 > 用户 2026-12-31 晚指示（item 280，data-main 派发；audit 连续 FAIL 均为文档真源类）：① 新增 `docs/index.md`
 > （文档索引唯一真源：主题→权威文档→`last_verified`→owner + 文档规则段）；② 权威/现行文档头部加
@@ -54,7 +61,8 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.19
+> 版本：v0.20
+> v0.20（2027-01-01）：新增 M21（docs-only 文档基准 HEAD-agnostic 小修：`last_verified` 去 canonical HEAD 写死，改「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；audit item 341 FAIL-1）。
 > v0.19（2027-01-01）：新增 M16–M20（audit item 309 P0/P1 TDD 修复）；v0.18（2026-12-31）：新增 M15（docs 真源收口；`docs/index.md` 索引真源 + 权威文档头部 `last_verified: 2026-12-31` + historical 文档头部状态行；
 > `docs/truth-inventory-20261231.md` 增补；`TODO-M15.md`；docs-only，不改代码/测试/schema/DDL/不执行 DDL/不 push）。
 > v0.17（2026-12-31）：新增 M14（README/归档文档真源盘点第一轮；`README.md` 顶部 `last_verified` 块 + 最小事实修正；
@@ -225,6 +233,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M18 | P1 #3 price≤0 行情污染 bar/SHM（TDD；audit item 309） | pipeline 对 price 缺失/非有限/≤0 按 stale 跳过（无帧无 PG 无 bar）；aggregator 防御；`LAST_MISSING` 口径含 ≤0；停牌 0 价不建/不改 bar |
 | M19 | P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD；audit item 309） | `run_close_step` 超时（warn/retry 不 mark）+ `close_task_timeout_ms`；`psql.acquire_timeout_ms/statement_timeout_ms`；never-returning stub 下循环继续推进 |
 | M20 | P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD；audit item 309） | 并发请求保持顺序 + 首错/缺失早退 abort；5 标的 × 200ms 延迟在 800ms 预算内完成 |
+| M21 | 文档基准 HEAD-agnostic 小修（docs-only；audit item 341 FAIL-1） | `docs/index.md:3` 去写死 canonical HEAD `79b7118`；统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验 `git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；文档规则/索引/truth-inventory/PLAN 同步；`README.md` 由 main 同步；不改代码/测试 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -784,6 +793,23 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
+### M21 — 文档基准 HEAD-agnostic 小修（docs-only；audit item 341 FAIL-1）
+
+> 2027-01-01 · audit-main draw `20261231T180531Z-a85773`（reviewer=Proxy；proxy 已核对）FAIL-1：`docs/index.md:3` 写死
+> canonical HEAD `79b7118`（实际 HEAD `a53733d`）；data-main 2027-01-01 派单（item 341）。
+> **事实核验**：`git show --stat 79b7118` = M14 docs-only（PLAN/README/TODO-M14/truth-inventory/evidence）；main 上最后改代码的
+> 提交是 `ebbd4c7`（M12 离线实现，经 08f2c46 合入）。`README.md` 顶部块仍写 PLAN v0.18/M15 口径（不含 M16–M21）。
+> **方案（Linus：消除写死基准）**：`last_verified` 不写 HEAD，写「代码基线 + 其后仅 docs-only 提交 + `git log -1` 为准 +
+> 校验方式（`git rev-parse HEAD` 与 `PLAN.md` 状态）」；`docs/index.md` 文档规则同步；`docs/truth-inventory-20261231.md`
+> 与索引表同步到 M21；README 顶部块由 main 用 Edit 同步（plan ACL 不可写 README）。
+> 口径（三处一致）：代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态。
+
+- 交付物：`docs/index.md`（line 3 + 文档规则 + 真源表/历史表 + 变更记录）、`docs/truth-inventory-20261231.md`（增补）、`PLAN.md`（v0.20 + M21 行/节 + 变更记录）、`TODO-M21.md`、`docs/evidence/M21.jsonl`（`evidence_run`）；`README.md` 顶部块（main Edit 同步，plan 只读核对；可由 main 单独提交或纳入 M21）。
+- 验收：`docs/index.md:3` 与 `PLAN.md` 头部 HEAD-agnostic 口径一致（含 `git log -1`、`git rev-parse HEAD`、`PLAN.md` M1–M21 状态），无 `canonical HEAD` 硬编码；`docs/index.md` 全部链接目标存在；`scope_check(M21)` PASS 且改动仅影响文件；无 `src/**`/`tests/**`/`Cargo.*`/`config.toml.example`/`migrations/**`/`docs/milestones/**`/既有 `docs/evidence/*` 改动；只读 docs 自检与 `git diff --check` exit 0；不 ssh/不部署/不 push。
+- 不做：不改代码/测试/配置/schema/DDL；不改冻结 handoff 与既有 evidence 行；不改其它权威文档的带日期核对快照；不重写历史章节；不删文件。
+
+---
+
 ## 5. 顺序与依赖
 
 1. **M1** 必须先行：它决定 main 上是否有正确部署资产；M2 的改动也需要一条可信的
@@ -815,6 +841,10 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 13. **M16–M20（2027-01-01，audit item 309 P0/P1）**：按序各自独立 TDD lane（red→green→verify→accept→commit_request→data-main 批准→本地 commit，不 push）：
     M16 P0 #1 SHM epoch 清环；M17 P1 #2 finalize_day 排除 W1/Month1；M18 P1 #3 price≤0 校验；M19 P1 #4 close/pool 超时；M20 P1 #5 东财并发。
     **P2 项本轮不做**（audit P2 清单未随派单附原文，待 data-main 提供另立 M）。
+14. **M21（2027-01-01，audit item 341 FAIL-1）**：docs-only 文档基准 HEAD-agnostic 小修——`docs/index.md`/`PLAN.md` 的 `last_verified`
+    去 canonical HEAD 写死，统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与
+    `PLAN.md` M1–M21 状态」；`docs/index.md` 文档规则/索引、`docs/truth-inventory-20261231.md`、`PLAN.md` v0.20、`TODO-M21.md`；
+    `README.md` 顶部块由 main 用 Edit 同步；不改代码/测试/schema/DDL、不 ssh/不部署/不 push。
 
 ---
 
@@ -850,6 +880,9 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    由 ops@infra 低峰条件窗口走 ops_request→批准→ops_apply；TW 1m `pg_retention` 链路：timer 10:20Z 已是 `--apply --status-file`，
    最近 12-23 10:44Z state exit 3（3 项 verify_failed 属其它表；`klines:1m:tw` 明细未证），按 fail-closed 待 ops 只读解析 +
    verify-only 全 verified 才同窗口 scoped apply；与 plan@market_data 对齐点见 `docs/klines-tw-1m-index.md` §8.5（经 main 转达）。
+10. **M21 文档基准（2027-01-01，audit item 341 FAIL-1）**：`docs/index.md:3` 去写死 canonical HEAD `79b7118`，统一 HEAD-agnostic
+    （代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态）；
+    `README.md` 顶部块 plan ACL 不可写 → 由 main 用 Edit 同步（PLAN v0.20/M21、M16–M20 立项状态）；不涉及代码/部署。
 ---
 
 ## 7. 变更记录
@@ -875,3 +908,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.17 | 2026-12-31 | 新增 M14（item 242）：README 顶部 `last_verified: 2026-12-31` 块与真源指针 + 结构树最小修正；新增 `docs/truth-inventory-20261231.md` 第一轮真源清单（状态/权威指针；生产状态「待 ops 只读确认」）；`TODO-M14.md`；docs-only/不改代码/测试/schema/DDL/不执行 DDL/不删历史文件/不 push |
 | v0.18 | 2026-12-31 | 新增 M15（item 280）：新增 `docs/index.md` 文档索引唯一真源（主题→权威文档→`last_verified`→owner + 文档规则）；权威/现行文档头部加 `last_verified: 2026-12-31`（PLAN、Track C `a-online-*`、`klines-tw-1m-index.md`）；historical 文档头部加状态行（`a-online-inventory/switch/activation/s2-close-checklist`）；`docs/truth-inventory-20261231.md` 增补；`TODO-M15.md`；docs-only/不改代码/测试/schema/DDL/不删不搬文件/不动 evidence 与 milestones/不 push |
 | v0.19 | 2027-01-01 | 新增 M16–M20（audit item 309 P0/P1，TDD lane）：M16 P0 #1 SHM epoch 清环/seq 复位（`src/shm.rs`）；M17 P1 #2 `finalize_day` 排除 W1/Month1（`src/kline.rs`）；M18 P1 #3 price≤0 校验（`src/pipeline.rs`/`kline.rs`/`publisher.rs`）；M19 P1 #4 close/pool 超时（`src/main.rs`/`db.rs`/`config.rs`/`pipeline.rs`）；M20 P1 #5 东财并发早退（`src/source/eastmoney.rs`）；`TODO-M16..M20.md`；P2 不做仅登记 |
+| v0.20 | 2027-01-01 | 新增 M21（docs-only；audit item 341 FAIL-1）：文档基准 HEAD-agnostic 小修——`docs/index.md`/`PLAN.md` 的 `last_verified` 去 canonical HEAD `79b7118` 写死，统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；文档规则/索引/truth-inventory 同步；`README.md` 顶部块由 main 同步；`TODO-M21.md`；不改代码/测试/schema/DDL/不 push |

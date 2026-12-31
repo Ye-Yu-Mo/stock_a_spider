@@ -28,13 +28,14 @@ phase: P3
 
 - **影响文件**:
   - `src/kline.rs`
-  - `tests/kline_finalize.rs`（新，非 PG 测试）
+  - `src/frame.rs`（仅 clippy 0.1.101 `manual_range_patterns` 等价 lint 改写：`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`，2 处；不改语义/帧格式/64B header；Q-stock_a_spider-M17-001 裁定 2A）
+  - `tests/kline_finalize.rs`（新，非 PG 测试；Q-M17-001 裁定 1A：仅允许 rustfmt 折行，断言/逻辑不变，plan 用 handoff_note 重接受基线）
   - `docs/evidence/M17.jsonl`
   - `docs/milestones/M17/handoff.md`
   - `TODO-M17.md`
   - `PLAN.md`
 
-> 不改 `src/pipeline.rs`、`src/publisher.rs`、`src/scheduler.rs`、`src/main.rs`、`Cargo.*`、`migrations/**`、`config.toml.example`、`docs/a-online-*.md`（除非测试暴露文档口径漂移，先报 plan）；不改其它仓；不部署/不 ssh/不 push。
+> 不改 `src/frame.rs` 语义/帧格式/64B header 布局（仅允许 Q-M17-001 裁定的 2 行 clippy 等价 lint 改写 `b'0'..=b'3'`）、`src/pipeline.rs`、`src/publisher.rs`、`src/scheduler.rs`、`src/main.rs`、`Cargo.*`、`migrations/**`、`config.toml.example`、`docs/a-online-*.md`（除非测试暴露文档口径漂移，先报 plan）；不改其它仓；不部署/不 ssh/不 push。
 
 ## 2. 任务
 
@@ -44,7 +45,7 @@ phase: P3
   - **D1 回归**：`periods=[D1]` 当日 `finalize_day(day_start)` 返回该 D1 bar（`ts=day_start`），closed 后同日样本忽略；
   - **只配 W1/Month1**：`periods=[W1]`（另测 `[Month1]`）周一 09:30 样本 → `finalize_day(Monday)` 返回空、W1 仍 active；同日周一晚些样本被 closed 忽略（closed_days 生效）；若实现不改 closed 标记，此断言当前实现会失败或需对应断言（按当前实现：当前实现会在 Monday finalize W1 并 remove → `finalize_day` 返回 1 条，测试期望 0 且 active 仍在 → red）。`finalize_all` 仍收 W1/Month1；
   - red 证据：`cargo test --locked --test kline_finalize` 必失败（当前实现周一 finalize 返回 W1 / 移除 W1）；记录 handoff。
-- [ ] **T2（todo，green）**：最小改 `src/kline.rs` `finalize_day_with_symbols`（due 过滤 period + closed_days 标记覆盖 `self.bars` 全部标的）；使 T1 全绿；`cargo fmt`；`evidence_run` 记录 green；`milestone_complete`。
+- [ ] **T2（todo，green）**：最小改 `src/kline.rs` `finalize_day_with_symbols`（due 过滤 period + closed_days 标记覆盖 `self.bars` 全部标的）；使 T1 全绿；**Q-M17-001 裁定 1A+2A**：（1A）冻结测试仅由 test 侧 rustfmt 折行（断言不变），plan 重派 green 时以 handoff_note 重接受 handoff 基线；（2A）`src/frame.rs:496,564` 2 行 clippy 等价 lint 改写（`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`，语义/帧格式不变）；`cargo fmt`；用 TODO 回归命令原样（含 `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked --all-targets`）`evidence_run` 记录 green；`milestone_complete`。
 - [ ] **T3（test，verify）**：复跑验收测试 + 全量回归（含 `cargo fmt --all -- --check`、`clippy -D warnings`、`cargo test --locked --all-targets`）；`milestone_accept` 前报告 plan。
 
 ## 3. 验收标准
@@ -56,8 +57,8 @@ phase: P3
 - [ ] D1 与 intraday 收口语义不变；无其它源码/文档改动；`git diff` 仅影响文件；编辑来源合规（§6.15）。
 - [ ] 回归命令 exit 0；`scope_check(M17)` PASS；不 push。
 
-- **测试命令**: `cargo test --locked --test kline_finalize --lib kline`
-- **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets`
+- **测试命令**: `cargo test -p stock_a_spider --locked --test kline_finalize --lib kline`
+- **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets`
 
 ## 4. 证据要求
 

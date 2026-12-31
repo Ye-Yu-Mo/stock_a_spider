@@ -30,13 +30,14 @@ phase: P3
 - **影响文件**:
   - `src/source/eastmoney.rs`
   - `src/source/mod.rs`
+  - `src/frame.rs`（仅 clippy 0.1.101 `manual_range_patterns` 等价 lint 改写：`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`，2 处；不改语义/帧格式/64B header；与 M16/M17 lane 同一改动，plan 裁定 A）
   - `tests/eastmoney_concurrency.rs`（新，wiremock，非 PG）
   - `docs/evidence/M20.jsonl`
   - `docs/milestones/M20/handoff.md`
   - `TODO-M20.md`
   - `PLAN.md`
 
-> 不改 `src/source/fallback.rs`（预算/切换语义不改）、`src/source/tencent.rs`/`sina.rs`、`Cargo.toml`/`Cargo.lock`（不引新依赖）、`src/pipeline.rs`、`config.toml.example`、`docs/a-online-*.md`；不改其他仓；不部署/不 ssh/不 push；不联网（只 wiremock 本地）。
+> 不改 `src/frame.rs` 语义/帧格式/64B header 布局（仅允许 2 行 clippy 等价 lint 改写 `b'0'..=b'3'`）、`src/source/fallback.rs`（预算/切换语义不改）、`src/source/tencent.rs`/`sina.rs`、`Cargo.toml`/`Cargo.lock`（不引新依赖）、`src/pipeline.rs`、`config.toml.example`、`docs/a-online-*.md`；不改其他仓；不部署/不 ssh/不 push；不联网（只 wiremock 本地）。
 
 ## 2. 任务
 
@@ -47,7 +48,7 @@ phase: P3
   - **早退（缺标的）**：2 标的：`600000` 立即返回 `{"data":null}`，`600001` 延迟 3s → `fetch_quotes(&symbols)` 在 < 1s 返回 `Err(SourceError::Unavailable(_))`；
   - **单只/空请求回归**：空请求 `Ok(vec![])` 且 mock 未收到请求（可用 `mock.received_requests()`）；单只成功正常返回；
   - red 证据：`cargo test --locked --test eastmoney_concurrency` 必失败（并发/早退用例超时或等 3s）；记录 handoff。
-- [ ] **T2（todo，green）**：改 `src/source/eastmoney.rs::fetch_quotes_inner` 为并发 + 早退 + 保序（`JoinSet` 每标的一 task，结果按 index 存放；终态 Err/None → `abort_all()` 后返回；注意 abort 后直接 return 不 await 其余 join 结果亦可，或 `while set.join_next().await.is_some(){}` 清空）；同步 `src/source/mod.rs` / `eastmoney.rs` 顶部注释；使 T1 全绿且既有 `src/source/eastmoney.rs` 单测/`fallback.rs` 测/`tests/three_source_consistency.rs`/`tests/quote_snapshot.rs` 全绿；`cargo fmt`；`evidence_run` green；`milestone_complete`。
+- [ ] **T2（todo，green）**：改 `src/source/eastmoney.rs::fetch_quotes_inner` 为并发 + 早退 + 保序（`JoinSet` 每标的一 task，结果按 index 存放；终态 Err/None → `abort_all()` 后返回；注意 abort 后直接 return 不 await 其余 join 结果亦可，或 `while set.join_next().await.is_some(){}` 清空）；同步 `src/source/mod.rs` / `eastmoney.rs` 顶部注释；**`src/frame.rs:496,564` 2 行 clippy 等价 lint 改写（`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`，语义/帧格式不变；plan 裁定 A），使 TODO 回归命令原样 exit 0（不得用 `-A` 等豁免）**；使 T1 全绿且既有 `src/source/eastmoney.rs` 单测/`fallback.rs` 测/`tests/three_source_consistency.rs`/`tests/quote_snapshot.rs` 全绿；`cargo fmt`；`evidence_run` green；`milestone_complete`。
 - [ ] **T3（test，verify）**：复跑 T1 + 全量回归；报告 plan。
 
 ## 3. 验收标准
@@ -59,8 +60,8 @@ phase: P3
 - [ ] 模块注释同步；`git diff` 仅影响文件；编辑来源合规（§6.15）。
 - [ ] 回归命令 exit 0；`scope_check(M20)` PASS；不 push。
 
-- **测试命令**: `cargo test --locked --test eastmoney_concurrency`
-- **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets`
+- **测试命令**: `cargo test -p stock_a_spider --locked --test eastmoney_concurrency`
+- **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets`
 
 ## 4. 证据要求
 
