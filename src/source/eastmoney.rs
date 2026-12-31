@@ -2,9 +2,10 @@
 //!
 //! 拉取链路：HTTP 单只 GET → JSON 解析 → [`Quote`] 映射。
 //!
-//! 东财批量接口不稳定，因此这里只使用单只 `/api/qt/stock/get`，内部按
-//! 单只循环实现 [`QuoteSource`] 的批量接口。批量请求必须全部成功并返回对应标的；
-//! 任一标的 transport/parse/缺失失败，整个 batch 返回错误，避免 partial 数据错配。
+//! 东财批量接口不稳定，因此这里只使用单只 `/api/qt/stock/get`，内部对每个标的
+//! 并发发起请求实现 [`QuoteSource`] 的批量接口，结果按请求顺序重排。批量请求必须
+//! 全部成功并返回对应标的；任一标的 transport/parse/缺失失败，立即取消其余在途请求
+//! 并返回错误（不等待慢请求），避免 partial 数据错配。
 
 use super::{QuoteSource, SourceError, parse_f64};
 use crate::symbol::code_of;
@@ -14,6 +15,7 @@ use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
+use tokio::task::JoinSet;
 
 /// 默认请求超时：5 秒。
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,25 +50,44 @@ impl EastmoneySource {
             return Ok(Vec::new());
         }
 
-        let mut quotes = Vec::new();
-        let mut missing = false;
-        let mut last_err = None;
+        let mut tasks = JoinSet::new();
+        for (idx, symbol) in symbols.iter().enumerate() {
+            let this = self.clone();
+            let symbol = symbol.clone();
+            tasks.spawn(async move { (idx, this.fetch_one(&symbol).await) });
+        }
 
-        for symbol in symbols {
-            match self.fetch_one(symbol).await {
-                Ok(Some(quote)) => quotes.push(quote),
-                Ok(None) => missing = true,
-                Err(err) => last_err = Some(err),
+        // 每个下标对应其请求 symbol；并发完成乱序，但结果按原始下标落位。
+        let mut quotes: Vec<Option<Quote>> = vec![None; symbols.len()];
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok((idx, Ok(Some(quote)))) => quotes[idx] = Some(quote),
+                Ok((_, Ok(None))) => {
+                    tasks.abort_all();
+                    return Err(SourceError::Unavailable("东财批量响应缺少标的".into()));
+                }
+                Ok((_, Err(err))) => {
+                    tasks.abort_all();
+                    return Err(err);
+                }
+                Err(join_err) => {
+                    tasks.abort_all();
+                    return Err(SourceError::Transport(format!(
+                        "东财请求任务失败: {join_err}"
+                    )));
+                }
             }
         }
 
-        if let Some(err) = last_err {
-            return Err(err);
-        }
-        if missing {
-            return Err(SourceError::Unavailable("东财批量响应缺少标的".into()));
-        }
-        Ok(quotes)
+        quotes
+            .into_iter()
+            .enumerate()
+            .map(|(idx, quote)| {
+                quote.ok_or_else(|| {
+                    SourceError::Unavailable(format!("东财批量响应缺少标的（下标 {idx}）"))
+                })
+            })
+            .collect()
     }
 
     async fn fetch_one(&self, symbol: &Symbol) -> Result<Option<Quote>, SourceError> {

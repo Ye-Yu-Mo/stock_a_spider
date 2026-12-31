@@ -1,6 +1,6 @@
 ---
-sha: 9ec06c90ffc7c2986d3dd6834a7462a1e74066e2
-status: planned
+sha: a53733da4fd3e6f44bb3c243244a8059ef7c6fff
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -53,12 +53,12 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] 5 标的 × 200ms 延迟经 `FallbackChain(source_timeout_ms=800)` 返回 Ok(5) 且耗时 < 800ms；返回 quote 与请求顺序/价格逐项对应。
-- [ ] 乱序延迟（300/20/100ms）保序。
-- [ ] 1 个 500 + 1 个 3s 延迟 → < 1s 返回 Err（早退 abort）；1 个 `data:null` + 1 个 3s 延迟 → < 1s 返回 `Unavailable`。
-- [ ] 空请求无 HTTP；单只/混合失败既有语义与测试全绿；未新增依赖（`Cargo.toml`/`Cargo.lock` 未改）。
-- [ ] 模块注释同步；`git diff` 仅影响文件；编辑来源合规（§6.15）。
-- [ ] 回归命令 exit 0；`scope_check(M20)` PASS；不 push。
+- [x] 5 标的 × 200ms 延迟经 `FallbackChain(source_timeout_ms=800)` 返回 Ok(5) 且耗时 < 800ms；返回 quote 与请求顺序/价格逐项对应。
+- [x] 乱序延迟（300/20/100ms）保序。
+- [x] 1 个 500 + 1 个 3s 延迟 → < 1s 返回 Err（早退 abort）；1 个 `data:null` + 1 个 3s 延迟 → < 1s 返回 `Unavailable`。
+- [x] 空请求无 HTTP；单只/混合失败既有语义与测试全绿；未新增依赖（`Cargo.toml`/`Cargo.lock` 未改）。
+- [x] 模块注释同步；`git diff` 仅影响文件；编辑来源合规（§6.15）。
+- [x] 回归命令 exit 0；`scope_check(M20)` PASS；不 push。
 
 - **测试命令**: `cargo test -p stock_a_spider --locked --test eastmoney_concurrency`
 - **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets`
@@ -79,3 +79,10 @@ evidence_run(command="<回归命令>", milestone="M20")
 ## 6. 提交与交付
 
 - lane 内 `commit_request(repo="stock_a_spider", message="fix(M20): P1 #5 东财第三源并发单只请求 + 终态早退 abort，保持返回顺序（5 标的 × 200ms 在 800ms 预算内完成；TDD；evidence）", files=[...])` → data-main 批准 → `commit` → main `lane_merge`（不 push）。
+
+## 验收记录
+
+- 2026-12-31T18:50:25.427Z **通过** by plan — head a53733da (dirty)
+  - 依据: LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo test --locked --test quote_snapshot --test three_source_consistency (exit 0)
+  - 说明: Linus 🟢 好品味：JoinSet 并发每标的一 task + 按原始下标落位保序 + 任一 Err/Ok(None) 即 abort_all 早退（不聚合成 last_err/不等待慢请求），消除串行 N×延迟；未改解析/URL/Fallback 预算/依赖；src/frame.rs 仅 2 行等价 clippy lint（Q-M20 授权）。致命问题：无。证据：red E1 exit=101（3F/3P）→ green E2 6/6 exit=0、E5 原样回归 exit=0 → verify E7 6/6、E8 原样回归 exit=0、E9 lib 77 passed（eastmoney 10 + fallback）、E10 quote_snapshot 7 + three_source_consistency 3；冻结测试 sha 3aaaa62f 未变；scope_check PASS。
+
