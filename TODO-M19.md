@@ -79,19 +79,11 @@ phase: P3
 
 ## 3. 验收标准
 
-<<<<<<< HEAD
-- [ ] `run_close_step` 三态语义正确；never-returning stub 下主循环 Close 重试驱动 3 轮在有限时间推进，仅 `Done` mark 成功。
-- [ ] main.rs Close 分支 finalize 与 retention 都用 `close_task_timeout_ms` 包装；超时/失败 warn 不 mark，下一轮重试（`close_tasks_pending` 语义不变）。
-- [ ] `Db::connect_with_timeouts` 的 `acquire_timeout` 与 `statement_timeout` 在本地 PG 实测生效（`pg_sleep(1)` 快速中断 + 后续查询恢复；占满池 acquire 快速 `PoolTimedOut`）；`Db::connect`/`connect_in_schema` 默认 5000/10000ms 语义保留。
-- [ ] 配置默认值/TOML/env/校验（>0）/热更新（close 安全参数生效、psql 结构参数保留旧值）符合契约；`config.toml.example` 同步。
-- [ ] `cargo fmt -p stock_a_spider -- --check`、`cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings`、`cargo test -p stock_a_spider --locked --all-targets` exit 0（scoped `-p stock_a_spider`：canonical 在伞仓 workspace 内，不得全 workspace 成员执行）；PG 测试本地实跑记录；`scope_check(M19)` PASS；编辑来源合规（§6.15）；不 push。
-=======
 - [x] `run_close_step` 三态语义正确；never-returning stub 下主循环 Close 重试驱动 3 轮在有限时间推进，仅 `Done` mark 成功。
 - [x] main.rs Close 分支 finalize 与 retention 都用 `close_task_timeout_ms` 包装；超时/失败 warn 不 mark，下一轮重试（`close_tasks_pending` 语义不变）。
 - [x] `Db::connect_with_timeouts` 的 `acquire_timeout` 与 `statement_timeout` 在本地 PG 实测生效（`pg_sleep(1)` 快速中断 + 后续查询恢复；占满池 acquire 快速 `PoolTimedOut`）；`Db::connect`/`connect_in_schema` 默认 5000/10000ms 语义保留。
 - [x] 配置默认值/TOML/env/校验（>0）/热更新（close 安全参数生效、psql 结构参数保留旧值）符合契约；`config.toml.example` 同步。
 - [x] `cargo fmt -p stock_a_spider -- --check`、`cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings`、`cargo test -p stock_a_spider --locked --all-targets` exit 0（scoped `-p stock_a_spider`：canonical 在伞仓 workspace 内，不得全 workspace 成员执行）；PG 测试本地实跑记录；`scope_check(M19)` PASS；编辑来源合规（§6.15）；不 push。
->>>>>>> 3ed215d (wip M19 pre-rebase)
 
 - **测试命令**: `cargo test -p stock_a_spider --locked --test close_timeout`
 - **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets && TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test db_timeouts -- --ignored --test-threads=1`
