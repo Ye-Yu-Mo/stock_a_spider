@@ -2,10 +2,10 @@
 
 > **last_verified: 2026-12-31（docs-only 盘点；以 PLAN/TODO 与下列真源为准）**
 >
-> - **计划/状态真源**：`PLAN.md` v0.17 —— M1–M8、M11–M13 已验收/提交；M10 planned（`klines` TW 1m P2 只读规划 v4）；M12 = R-CON-01 权益契约；M13 = G18 SUPERSEDED 标注；M14 = 本轮 docs-only 文档真源盘点。里程碑状态以 `mpt-workflow status` / PLAN/TODO 为准；下方章节为部署/配置/历史说明。
-> - **权益 DDL/契约（权威）**：`market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `stock_a_spider.equity_daily_env`）与 `market_data/docs/equity-read-interface-20261230.md`；旧表 `stock_a_spider.equity_daily` 冻结只读、不 ALTER。
+> - **计划/状态真源**：`PLAN.md` v0.18 —— M1–M8、M11–M13 已验收/提交；M10 planned（`klines` TW 1m P2 只读规划 v4）；M12 = R-CON-01 权益契约；M13 = G18 SUPERSEDED 标注；M14 = docs-only 文档真源盘点（第一轮）；M15 = docs 真源收口（`docs/index.md` + last_verified + 历史标注）。里程碑状态以 `mpt-workflow status` / PLAN/TODO 为准；下方章节为部署/配置/历史说明。
+> - **权益 DDL/契约（权威）**：`market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `public.equity_daily_env`；database=`stock_a_spider` 无同名 schema，2026-12-31 裁定 B 见 data-main 裁定）与 `market_data/docs/equity-read-interface-20261230.md`；旧表 `stock_a_spider.equity_daily` 冻结只读、不 ALTER。
 > - **SUPERSEDED 历史草案（禁止执行）**：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql`、`docs/sql/0003_equity_daily_env_rollback.sql`（G18，2026-12-31；仅历史/口径参考；SQL 含 fail-closed `RAISE EXCEPTION` 安全门，误执行即中止；不进 `migrations/`）。
-> - **真源清单与关键文档**：`docs/truth-inventory-20261231.md`（第一轮：file → last_verified → 状态 → 权威指针）；关键文档 `docs/a-online-frame-contract.md`（Track C 统一帧 schema=1 契约）、`docs/a-online-client.md`、`docs/a-online-recording.md`、`docs/klines-tw-1m-index.md`（M10 只读规划 v4；**生产状态待 ops 只读确认**）。本仓无 `docs/index.md`；文档入口 = 本块 + 真源清单 + `PLAN.md`。
+> - **文档索引与真源表**：`docs/index.md`（M15：主题 → 权威文档 → last_verified → owner + 文档规则）；真源盘点 `docs/truth-inventory-20261231.md`（第一轮：file → last_verified → 状态 → 权威指针）；关键文档 `docs/a-online-frame-contract.md`（Track C 统一帧 schema=1 契约）、`docs/a-online-client.md`、`docs/a-online-recording.md`、`docs/klines-tw-1m-index.md`（M10 只读规划 v4；**生产状态待 ops 只读确认**）。文档入口 = `docs/index.md` + 本块 + `PLAN.md`。
 > - **未在本仓验证**：所有线上/生产事实（进程、cron、PG 行数、索引/DDL 是否已执行、retention 水位等）本轮未 ssh、未走 ops → 一律「待 ops 只读确认」。
 
 当前版本：`v0.7.0`
