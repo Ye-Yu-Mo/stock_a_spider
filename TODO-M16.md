@@ -1,6 +1,6 @@
 ---
-sha: 9ec06c90ffc7c2986d3dd6834a7462a1e74066e2
-status: planned
+sha: a53733da4fd3e6f44bb3c243244a8059ef7c6fff
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -70,12 +70,12 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] 重启（同 root 再 `Publisher::new`）后 `read_since(0, SymbolId(1))` 对 quote/tick/bar 均返回新 epoch 帧（seq=1、新值/新 ts），不混旧 epoch 帧、不丢帧、无假 gap。
-- [ ] 热切换 `set_enabled(false→true)` 同路径验证通过。
-- [ ] 旧 reader 持旧 cursor 调 `read_since` 返回 `Stale{旧,新}`；reopen + cursor=0 拿全量新帧；reopen 后不返回旧 epoch 帧。
-- [ ] `ShmWriter::create` restart 后 `write_count==0`、`dropped==0`、`retained_frames()` 空、槽头清零；`symbols_sha`/符号表 append-only 不变；几何不匹配原子重建路径回归不变。
-- [ ] `docs/a-online-client.md`（+ frame-contract 如需）与实现一致；`src` 仅 Edit/可审查补丁改动（`git diff` 核查）。
-- [ ] 回归命令 exit 0（含 `cargo fmt -p stock_a_spider -- --check`、`cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings`、`cargo test -p stock_a_spider --locked --all-targets`、Python 单测；**scoped `-p stock_a_spider`**：canonical 在伞仓虚拟 workspace 内，不得对全 workspace 成员执行——main 2027-01-01 指正）；`scope_check(M16)` PASS；不 push。
+- [x] 重启（同 root 再 `Publisher::new`）后 `read_since(0, SymbolId(1))` 对 quote/tick/bar 均返回新 epoch 帧（seq=1、新值/新 ts），不混旧 epoch 帧、不丢帧、无假 gap。
+- [x] 热切换 `set_enabled(false→true)` 同路径验证通过。
+- [x] 旧 reader 持旧 cursor 调 `read_since` 返回 `Stale{旧,新}`；reopen + cursor=0 拿全量新帧；reopen 后不返回旧 epoch 帧。
+- [x] `ShmWriter::create` restart 后 `write_count==0`、`dropped==0`、`retained_frames()` 空、槽头清零；`symbols_sha`/符号表 append-only 不变；几何不匹配原子重建路径回归不变。
+- [x] `docs/a-online-client.md`（+ frame-contract 如需）与实现一致；`src` 仅 Edit/可审查补丁改动（`git diff` 核查）。
+- [x] 回归命令 exit 0（含 `cargo fmt -p stock_a_spider -- --check`、`cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings`、`cargo test -p stock_a_spider --locked --all-targets`、Python 单测；**scoped `-p stock_a_spider`**：canonical 在伞仓虚拟 workspace 内，不得对全 workspace 成员执行——main 2027-01-01 指正）；`scope_check(M16)` PASS；不 push。
 
 - **测试命令**: `cargo test -p stock_a_spider --locked --test shm_epoch_restart --test shm_ring`
 - **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets && PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests/python -p 'test_*.py'`
@@ -97,3 +97,10 @@ evidence_run(command="<回归命令>", milestone="M16")
 ## 6. 提交与交付
 
 - lane 内 `commit_request(repo="stock_a_spider", message="fix(M16): P0 #1 SHM writer epoch 重启清环——epoch+1 时 write_count/dropped 归零并清零槽头，修复新 epoch 帧被旧帧遮蔽丢失 + 跨重启 Stale cursor 契约（TDD red→green→verify；evidence）", files=[...])` → data-main 批准 → `commit(approval=...)` → main `lane_merge`（不 push）。
+
+## 验收记录
+
+- 2026-12-31T18:34:47.279Z **通过** by plan — head a53733da (dirty)
+  - 依据: LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets && PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests/python -p 'test_*.py' (exit 0)
+  - 说明: plan 验收（Linus 完整版 + 马列毛方法论）：【品味评分】🟢 好品味；【致命问题】无；【改进方向】无返工，后续可选 sync_data（非本 M）。P0 #1 根因：ShmWriter::create 复用 ring 保留旧 write_count/槽内容，新 epoch seq 从 1 起被旧帧遮蔽丢弃。修法：create 复用分支 epoch+1 时先写新 header（write_count=0/dropped=0/symbols_sha 保留）再清零全部槽头 16B，删除 odd-seqlock normalise 特判；read_since/latest/retained 扫描逻辑零改动；docs/a-online-client §1.3/§3.4 与 frame-contract 同步；src/frame.rs 2 行 b'0'..=b'3' 为 Q-M16-001=A 授权等价 lint 改写。证据：red E3/E4 exit 101；green E9 shm_epoch_restart+shm_ring 3+15 passed exit 0、E10 PG shm_publish_integration 12 passed exit 0、E8 原样回归（fmt/clippy -D warnings/test --all-targets/Python 73）exit 0；verify 独立复跑 E11/E12/E13 exit 0（测试 hash 0f8edb46/7b98c541/187493f8 一致，scope_check PASS）。影响核查：仅 src/shm.rs、src/publisher.rs（注释）、src/frame.rs（2 行 lint）、tests/shm_*、docs/a-online-client.md、docs/a-online-frame-contract.md、TODO-M16.md、evidence/handoff；不改帧格式/header 布局/symbols 表/Python client/配置/迁移；不 push/不部署。
+

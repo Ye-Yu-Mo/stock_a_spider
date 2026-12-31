@@ -2,8 +2,9 @@
 //!
 //! 契约见 `docs/a-online-frame-contract.md`：
 //! - 启动时加载既有 `trade-cn-symbols.json`，合并 watchlist canonical（append-only），
-//!   原子写回并把 `symbols_sha` 写入三个 writer header；`ShmWriter::create` 负责 epoch+1；
-//! - 每 `(kind, StreamKey)` 独立 `seq` 从 1 递增；interned 命中用 `SymbolId(id)`，
+//!   原子写回并把 `symbols_sha` 写入三个 writer header；`ShmWriter::create` 负责
+//!   epoch+1 且清环（`write_count`/`dropped` 归零、槽头清零、`symbols_sha` 保留）；
+//! - 每 `(kind, StreamKey)` 独立 `seq` 在 epoch 内从 1 递增（seq 是 epoch 作用域）；interned 命中用 `SymbolId(id)`，
 //!   未命中 fallback `symbol_id = 0` + `StreamKey::Topic("<kind>/<canonical>")`；
 //! - `finalized=true` 的 bar 只发一次（内存集合追踪 `(symbol, period, bar_start)`）；
 //! - writer 错误/超长帧 fail-open：返回错误计数结果、不 panic、不中止 cycle；
@@ -82,7 +83,7 @@ pub struct Publisher {
 }
 
 impl Publisher {
-    /// 按配置构造发布器；`shm.enabled=true` 时创建根目录/符号表/三个 ring（epoch+1）。
+    /// 按配置构造发布器；`shm.enabled=true` 时创建根目录/符号表/三个 ring（epoch+1 且清环）。
     pub fn new(config: &Config) -> Result<Self, PublisherError> {
         let watchlist = config
             .watchlist

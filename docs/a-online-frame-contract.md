@@ -161,7 +161,9 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
   **fallback**：运行期遇到表外新标的（watchlist 热更新/临时纳入）不丢帧：`symbol_id=0` + payload.symbol；
   读取端对 id=0 帧按 payload.symbol 建独立 latest/seq（不与已分配 id 混用），并暴露 `fallback` 计数；
   writers 重启时把新标的补进符号表（append）。
-- **epoch / seq**：fetcher 每次启动 `epoch = 旧+1`（保留槽内容/几何；原地写 epoch 8 字节），
+- **epoch / seq**：fetcher 每次启动（或 `shm.enabled` 热切换重新开启）`epoch = 旧+1`，
+  几何匹配时先原地写新 header（`write_count`/`dropped` 归零、`symbols_sha` 保留），再清零全部
+  槽头 16B——新 epoch 独占 ring、不保留旧 epoch 帧；
   **seq/gap 键（quant-core 确认 `StreamKey`）**：interned 命中时 `(kind, symbol_id)`；fallback `symbol_id=0` 时
   `(kind, canonical topic 字符串)`（`StreamKey::Topic`，不再把所有 0 混桶）；`seq` 在 epoch 内从 1 单调递增
   （`symbol_id` 由符号表分配，0 是哨兵不分配）；

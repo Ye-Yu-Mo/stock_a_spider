@@ -1415,7 +1415,7 @@ async fn restart_increments_epoch_resets_seq_and_resumes_serial_from_pg() {
     assert_eq!(old_header.write_count, 1);
     assert_eq!(old_header.symbols_sha, sha_before);
 
-    // 重启：同 root 上再次构造 Publisher → 每个 ring epoch+1（=2）。
+    // 重启：同 root 上再次构造 Publisher → 每个 ring epoch+1（=2）且清环。
     let chain2 = chain_for(vec![Ok(vec![simple_quote_data(
         T0 + 1_000,
         3.21,
@@ -1428,6 +1428,36 @@ async fn restart_increments_epoch_resets_seq_and_resumes_serial_from_pg() {
             assert_eq!((opened, current), (1, 2));
         }
         other => panic!("expected Stale after restart, got {other:?}"),
+    }
+    match old_reader.read_since(1, StreamKey::SymbolId(1)) {
+        Err(ShmError::Stale { opened, current }) => {
+            assert_eq!((opened, current), (1, 2));
+        }
+        other => panic!("expected Stale on old cursor after restart, got {other:?}"),
+    }
+    for kind in [Kind::Quote, Kind::Tick, Kind::Bar] {
+        let reader = ShmReader::open(&root, kind).expect("open reset ring after restart");
+        let header = reader.header().expect("reset header after restart");
+        assert_eq!(header.epoch, 2, "{kind} epoch right after restart");
+        assert_eq!(header.write_count, 0, "{kind} write_count reset on restart");
+        assert_eq!(header.dropped, 0, "{kind} dropped reset on restart");
+        assert_eq!(
+            header.symbols_sha, sha_before,
+            "{kind} symbols_sha preserved"
+        );
+        assert!(
+            reader.retained_frames().expect("retained").is_empty(),
+            "{kind} retained cleared on restart"
+        );
+        assert!(
+            matches!(
+                reader
+                    .read_since(0, StreamKey::SymbolId(1))
+                    .expect("read_since(0) before cycle 2"),
+                ReadOutcome::Empty
+            ),
+            "{kind}: cleared ring has no frames before cycle 2"
+        );
     }
     let mut pipeline2 =
         Pipeline::new(chain2, db.clone(), config.clone(), publisher2).expect("pipeline 2");
@@ -1447,8 +1477,60 @@ async fn restart_increments_epoch_resets_seq_and_resumes_serial_from_pg() {
         let header = reader.header().expect("header");
         assert_eq!(header.epoch, 2, "{kind} epoch");
         assert_eq!(header.symbols_sha, sha_before, "{kind} symbols_sha");
-        // M5 约定：几何匹配复用环文件，保留 write_count 并 epoch+1。
-        assert_eq!(header.write_count, 2, "{kind} write_count preserved");
+        // M16 契约：几何匹配复用环文件时 epoch+1 且清环；write_count 只计新 epoch。
+        assert_eq!(
+            header.write_count, 1,
+            "{kind} write_count counts the new epoch only"
+        );
+        assert_eq!(header.dropped, 0, "{kind} dropped");
+
+        let frames = match reader
+            .read_since(0, StreamKey::SymbolId(1))
+            .expect("read_since(0)")
+        {
+            ReadOutcome::Frames(frames) => frames,
+            other => panic!("{kind}: expected Frames for the new epoch, got {other:?}"),
+        };
+        assert_eq!(frames.len(), 1, "{kind}: exactly one new-epoch frame");
+        assert_eq!(frames[0].header.seq, 1, "{kind}: seq restarts at 1");
+        assert_eq!(frames[0].header.symbol_id, 1, "{kind}: symbol_id stable");
+        assert_eq!(
+            frames[0].header.ts_recv_ms,
+            T0 + 1_000,
+            "{kind}: new ts_recv"
+        );
+        match kind {
+            Kind::Quote => {
+                assert_eq!(frames[0].header.ts_exchange_ms, T0 + 1_000);
+                assert_eq!(decode_quote(&frames[0]).last_e8, 321_000_000);
+            }
+            Kind::Tick => {
+                assert_eq!(frames[0].header.ts_exchange_ms, T0 + 1_000);
+                let tick = decode_tick(&frames[0]);
+                assert_eq!(tick.price_e8, 321_000_000);
+                assert_eq!(tick.serial, 2, "serial resumes from PG max(serial)=1");
+            }
+            Kind::Bar => {
+                assert_eq!(
+                    frames[0].header.ts_exchange_ms, T0,
+                    "bar ts_exchange is the bar start"
+                );
+                let bar = decode_bar(&frames[0]);
+                assert_eq!(bar.close_e8, 321_000_000);
+                assert_eq!(bar.bar_start_ms, T0);
+                assert!(!bar.finalized);
+            }
+        }
+
+        let retained = reader.retained_frames().expect("retained");
+        assert_eq!(
+            retained.len(),
+            1,
+            "{kind}: retained window holds only the new-epoch frame"
+        );
+        assert_eq!(retained[0].header.seq, 1);
+        assert_eq!(retained[0].header.ts_recv_ms, T0 + 1_000);
+        assert_eq!(retained[0].payload, frames[0].payload);
     }
 
     // 新 epoch 内 seq 从 1 重新开始；payload serial 从 PG max(serial)=1 续接为 2。
@@ -1512,14 +1594,35 @@ async fn shm_disabled_rollback_switch_skips_publish_but_keeps_pg() {
     let root = fresh_root("disabled");
     let mut config = config_for(&["560010"], &["1m"], &root);
     config.shm.enabled = false;
-    let chain = chain_for(vec![Ok(vec![simple_quote_data(
-        T0,
-        3.208,
-        132_886_000.0,
-        428_272_326.0,
-    )])]);
+    let chain = chain_for(vec![
+        Ok(vec![simple_quote_data(
+            T0,
+            3.208,
+            132_886_000.0,
+            428_272_326.0,
+        )]),
+        Ok(vec![simple_quote_data(
+            T0 + 1_000,
+            3.21,
+            132_936_000.0,
+            428_433_026.0,
+        )]),
+        Ok(vec![simple_quote_data(
+            T0 + 2_000,
+            3.212,
+            132_986_000.0,
+            428_600_000.0,
+        )]),
+        Ok(vec![simple_quote_data(
+            T0 + 3_000,
+            3.214,
+            133_036_000.0,
+            428_760_000.0,
+        )]),
+    ]);
     let publisher = Publisher::new(&config).expect("build disabled publisher");
-    let mut pipeline = Pipeline::new(chain, db.clone(), config, publisher).expect("pipeline");
+    let mut pipeline =
+        Pipeline::new(chain, db.clone(), config.clone(), publisher).expect("pipeline");
     pipeline.seed_at(T0).await.expect("seed pipeline");
 
     let stats = pipeline.run_cycle(T0).await.expect("cycle");
@@ -1548,6 +1651,168 @@ async fn shm_disabled_rollback_switch_skips_publish_but_keeps_pg() {
         .await
         .unwrap();
     assert_eq!((ticks, quotes, klines), (1, 1, 1));
+
+    // 热切换开启（apply_runtime_config）：首次建环 epoch=1，发布恢复。
+    let mut enabled_config = config.clone();
+    enabled_config.shm.enabled = true;
+    pipeline.apply_runtime_config(&enabled_config);
+    let stats = pipeline.run_cycle(T0 + 1_000).await.expect("enabled cycle");
+    assert_eq!(stats.frames_quote, 1);
+    assert_eq!(stats.frames_tick, 1);
+    assert_eq!(stats.frames_bar, 1);
+    assert_eq!(stats.shm_errors, 0);
+    assert_eq!(stats.db_failed, 0);
+    let epoch_one_reader = ShmReader::open(&root, Kind::Quote).expect("epoch 1 quote reader");
+    let header = epoch_one_reader.header().expect("epoch 1 header");
+    assert_eq!(header.epoch, 1);
+    assert_eq!(header.write_count, 1);
+    match epoch_one_reader
+        .read_since(0, StreamKey::SymbolId(1))
+        .expect("epoch 1 read_since(0)")
+    {
+        ReadOutcome::Frames(frames) => {
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].header.seq, 1);
+            assert_eq!(frames[0].header.ts_recv_ms, T0 + 1_000);
+            assert_eq!(decode_quote(&frames[0]).last_e8, 321_000_000);
+        }
+        other => panic!("expected epoch 1 frame, got {other:?}"),
+    }
+
+    // 热切换关闭：既有回滚语义保持（不发帧、SHM 环不改、PG 照写）。
+    let mut disabled_config = config.clone();
+    disabled_config.shm.enabled = false;
+    pipeline.apply_runtime_config(&disabled_config);
+    let stats = pipeline
+        .run_cycle(T0 + 2_000)
+        .await
+        .expect("disabled cycle 2");
+    assert_eq!(stats.frames_quote, 0);
+    assert_eq!(stats.frames_tick, 0);
+    assert_eq!(stats.frames_bar, 0);
+    assert_eq!(stats.shm_errors, 0);
+    assert_eq!(stats.db_failed, 0);
+    assert_eq!(stats.quotes, 1);
+    assert_eq!(
+        epoch_one_reader.epoch().expect("epoch while disabled"),
+        1,
+        "disabled toggle leaves the ring untouched"
+    );
+    match epoch_one_reader
+        .read_since(1, StreamKey::SymbolId(1))
+        .expect("read_since(1) while disabled")
+    {
+        ReadOutcome::Empty => {}
+        other => panic!("disabled toggle must not publish frames, got {other:?}"),
+    }
+
+    // 再次热切换开启：同 root 新建 writer → epoch 2 清环，read_since(0) 只见新 epoch 帧。
+    pipeline.apply_runtime_config(&enabled_config);
+    for kind in [Kind::Quote, Kind::Tick, Kind::Bar] {
+        let reader = ShmReader::open(&root, kind).expect("epoch 2 reader before write");
+        let header = reader.header().expect("epoch 2 header before write");
+        assert_eq!(header.epoch, 2, "{kind} epoch after hot re-enable");
+        assert_eq!(
+            header.write_count, 0,
+            "{kind} write_count reset on hot re-enable"
+        );
+        assert_eq!(header.dropped, 0, "{kind} dropped reset on hot re-enable");
+        assert!(
+            reader.retained_frames().expect("retained").is_empty(),
+            "{kind} old epoch frames cleared on hot re-enable"
+        );
+        assert!(
+            matches!(
+                reader
+                    .read_since(0, StreamKey::SymbolId(1))
+                    .expect("read_since(0) after hot re-enable"),
+                ReadOutcome::Empty
+            ),
+            "{kind}: cleared ring has no frames"
+        );
+    }
+    let stats = pipeline
+        .run_cycle(T0 + 3_000)
+        .await
+        .expect("enabled cycle 2");
+    assert_eq!(stats.frames_quote, 1);
+    assert_eq!(stats.frames_tick, 1);
+    assert_eq!(stats.frames_bar, 1);
+    assert_eq!(stats.shm_errors, 0);
+    assert_eq!(stats.db_failed, 0);
+
+    match epoch_one_reader.retained_frames() {
+        Err(ShmError::Stale { opened, current }) => {
+            assert_eq!((opened, current), (1, 2));
+        }
+        other => panic!("expected Stale after hot re-enable, got {other:?}"),
+    }
+    for kind in [Kind::Quote, Kind::Tick, Kind::Bar] {
+        let reader = ShmReader::open(&root, kind).expect("epoch 2 reader");
+        let header = reader.header().expect("epoch 2 header");
+        assert_eq!(header.epoch, 2, "{kind} epoch 2");
+        assert_eq!(
+            header.write_count, 1,
+            "{kind} write_count counts the new epoch only"
+        );
+        let frames = match reader
+            .read_since(0, StreamKey::SymbolId(1))
+            .expect("epoch 2 read_since(0)")
+        {
+            ReadOutcome::Frames(frames) => frames,
+            other => panic!("{kind}: expected Frames for epoch 2, got {other:?}"),
+        };
+        assert_eq!(frames.len(), 1, "{kind}: only new epoch frame");
+        assert_eq!(frames[0].header.seq, 1, "{kind}: seq restarts at 1");
+        assert_eq!(
+            frames[0].header.ts_recv_ms,
+            T0 + 3_000,
+            "{kind}: new ts_recv"
+        );
+        match kind {
+            Kind::Quote => {
+                assert_eq!(frames[0].header.ts_exchange_ms, T0 + 3_000);
+                assert_eq!(decode_quote(&frames[0]).last_e8, 321_400_000);
+            }
+            Kind::Tick => {
+                assert_eq!(frames[0].header.ts_exchange_ms, T0 + 3_000);
+                let tick = decode_tick(&frames[0]);
+                assert_eq!(tick.price_e8, 321_400_000);
+            }
+            Kind::Bar => {
+                assert_eq!(
+                    frames[0].header.ts_exchange_ms, T0,
+                    "bar ts_exchange is the bar start"
+                );
+                let bar = decode_bar(&frames[0]);
+                assert_eq!(bar.close_e8, 321_400_000);
+                assert_eq!(bar.bar_start_ms, T0);
+            }
+        }
+        let retained = reader.retained_frames().expect("retained");
+        assert_eq!(
+            retained.len(),
+            1,
+            "{kind}: retained window holds only the new-epoch frame"
+        );
+        assert_eq!(retained[0].header.seq, 1);
+        assert_eq!(retained[0].header.ts_recv_ms, T0 + 3_000);
+        assert_eq!(retained[0].payload, frames[0].payload);
+    }
+
+    let ticks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ticks")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let quotes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quotes")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let klines: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM klines")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!((ticks, quotes, klines), (4, 1, 1));
 
     drop(pipeline);
     cleanup(test_db, root).await;
