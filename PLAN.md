@@ -229,10 +229,10 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M14 | README/归档文档真源盘点第一轮（docs-only，item 242） | README 顶部 `last_verified` 块与真源指针；`docs/truth-inventory-20261231.md` 清单（状态/权威指针；生产状态待 ops 只读确认）；不改代码/测试/schema |
 | M15 | docs 真源收口（docs-only，item 280） | 新增 `docs/index.md` 文档索引唯一真源（真源表 + 文档规则）；权威/现行文档头部 `last_verified: 2026-12-31`；historical 文档头部状态行；`docs/truth-inventory-20261231.md` 增补；不改代码/测试/schema/DDL |
 | M16 | P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD；audit item 309） | epoch 变更清环（write_count/dropped=0、槽清零）+ 旧 reader Stale / reopen 清 cursor 契约；修重启/热切换后 `read_since(0, SymbolId(1))` 丢新帧（**已提交/已合并 e8a6a682**，approval ap-mybwm7w9-558584；post-merge E19/E20 exit 0） |
-| M17 | P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD；audit item 309） | 只 finalize 归属当日的 M1–M60/D1；W1/Month1 走 rollover/`finalize_all`；日关闭标记不丢；周一 finalize 不含 W1 |
+| M17 | P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD；audit item 309） | 只 finalize 归属当日的 M1–M60/D1；W1/Month1 走 rollover/`finalize_all`；日关闭标记不丢；周一 finalize 不含 W1（**已提交/已合并 bea2351e**，lane commit 0663f6ea / approval ap-myby3g6o-972c20；post-merge E13/E14 exit 0） |
 | M18 | P1 #3 price≤0 行情污染 bar/SHM（TDD；audit item 309） | pipeline 对 price 缺失/非有限/≤0 按 stale 跳过（无帧无 PG 无 bar）；aggregator 防御；`LAST_MISSING` 口径含 ≤0；停牌 0 价不建/不改 bar |
 | M19 | P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD；audit item 309） | `run_close_step` 超时（warn/retry 不 mark）+ `close_task_timeout_ms`；`psql.acquire_timeout_ms/statement_timeout_ms`；never-returning stub 下循环继续推进 |
-| M20 | P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD；audit item 309） | 并发请求保持顺序 + 首错/缺失早退 abort；5 标的 × 200ms 延迟在 800ms 预算内完成 |
+| M20 | P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD；audit item 309） | 并发请求保持顺序 + 首错/缺失早退 abort；5 标的 × 200ms 延迟在 800ms 预算内完成（**已提交/已合并 92409ad7**，lane commit 2a27ff90 / approval ap-myby3id4-8f3a81；post-merge E11/E12 exit 0） |
 | M21 | 文档基准 HEAD-agnostic 小修（docs-only；audit item 341 FAIL-1） | `docs/index.md:3` 去写死 canonical HEAD `79b7118`；统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验 `git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；文档规则/索引/truth-inventory/PLAN 同步；`README.md` 由 main 同步；不改代码/测试 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
@@ -749,6 +749,7 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ### M17 — P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD）
 
+> **状态：已验收/已提交/已合并**（lane `stock_a_spider-M17-f12a91`；lane commit `0663f6ea`（经 rebase 到 canonical `0054dc2` 去 src/frame.rs 等价 no-op；approval `ap-myby3g6o-972c20`，5 files）；merge commit `bea2351e5e7ef307356d4755c1aed6d7b83f391b`；lane released；post-merge E13 scoped 回归 exit 0 + E14 kline_finalize 5 passed exit 0；品味评分 🟢）。
 > 2027-01-01 · audit item 309 P1 #2。源码复核：`src/kline.rs:202-218`（`bar.ts ∈ [day_start, day_start+DAY)` 即收），W1/Month1 的 ts=周/月起点，
 > 周一/1 号落在窗口 → 被提前 finalize 移除、随后被新 bar 覆盖；`src/kline.rs:280-303`（`bar_start_for`）。
 > **方案**：`finalize_day_with_symbols` 只收「归属该交易日」的 bar：period ∈ {M1,M5,M15,M30,M60,D1} 且 `bar.ts ∈ [day_start, day_start+DAY)`；
@@ -784,6 +785,7 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ### M20 — P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD）
 
+> **状态：已验收/已提交/已合并**（lane `stock_a_spider-M20-c503ec`；lane commit `2a27ff90`（经 rebase 到 canonical `0054dc2` 去 src/frame.rs 等价 no-op；approval `ap-myby3id4-8f3a81`，6 files）；merge commit `92409ad739dc52444a87436bbf6355860c41b237`；lane released；post-merge E11 scoped 回归 exit 0 + E12 eastmoney_concurrency 6 passed exit 0；品味评分 🟢）。
 > 2027-01-01 · audit item 309 P1 #5。源码复核：`src/source/eastmoney.rs:55-102`（`for symbol { fetch_one.await }` 串行）+ `src/source/fallback.rs:184-195`（每源共享 `source_timeout_ms=800` 预算）：≥4 只必被取消。
 > **方案**：`EastmoneySource::fetch_quotes_inner` 并发发起全部单只请求（`tokio::task::JoinSet`，每标的一 task），按请求 `symbols` 顺序组装结果；
 > 任一标的 `Err` 或 `Ok(None)`（缺标的 → 批量 `Unavailable`）即 `abort_all` 早退返回（不等待慢请求，fallback 立即切下一源）；空请求不发 HTTP；不引新依赖（tokio 已有 rt/time）。
