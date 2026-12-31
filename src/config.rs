@@ -62,17 +62,23 @@ impl Default for TradingHours {
     }
 }
 
-/// psql 连接配置。
+/// psql 连接配置。结构性参数（含 `dsn`/池与语句超时）：变更需重启，热更新保留旧值。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct PsqlConfig {
     pub dsn: String,
+    /// 连接池获取连接超时（毫秒），默认 5000。
+    pub acquire_timeout_ms: u64,
+    /// 每连接 `statement_timeout`（毫秒），默认 10000。
+    pub statement_timeout_ms: u64,
 }
 
 impl Default for PsqlConfig {
     fn default() -> Self {
         Self {
             dsn: "postgres://postgres:postgres@localhost:5432/stock_a_spider".into(),
+            acquire_timeout_ms: 5_000,
+            statement_timeout_ms: 10_000,
         }
     }
 }
@@ -118,6 +124,9 @@ pub struct Config {
     pub source_timeout_ms: u64,
     /// 单轮 cycle 的总预算（毫秒），默认 4000；必须 ≥ 3 × `source_timeout_ms`。
     pub cycle_timeout_ms: u64,
+    /// 收盘分支单步（finalize_day / run_retention）超时（毫秒），默认 30000。
+    /// 超时/失败不 mark，下一轮重试（不永久阻塞主循环）。
+    pub close_task_timeout_ms: u64,
     /// 聚合周期字符串，默认 1m/5m/1d，经 [`Config::to_periods`] 映射为协议枚举。
     pub periods: Vec<String>,
     pub psql: PsqlConfig,
@@ -144,6 +153,7 @@ impl Default for Config {
             poll_interval_secs: 1,
             source_timeout_ms: 800,
             cycle_timeout_ms: 4000,
+            close_task_timeout_ms: 30_000,
             periods: vec!["1m".into(), "5m".into(), "1d".into()],
             psql: PsqlConfig::default(),
             shm: ShmConfig::default(),
@@ -159,10 +169,11 @@ impl Default for Config {
 
 impl Config {
     /// 从 `config.toml` 加载；文件不存在时用缺省值。
-    /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_POLL_INTERVAL_SECS`、
+    /// 环境变量 `SPIDER_PSQL_DSN`、`SPIDER_PSQL_ACQUIRE_TIMEOUT_MS`、
+    /// `SPIDER_PSQL_STATEMENT_TIMEOUT_MS`、`SPIDER_POLL_INTERVAL_SECS`、
     /// `SPIDER_SOURCE_TIMEOUT_MS`、`SPIDER_CYCLE_TIMEOUT_MS`、
-    /// `SPIDER_SHM_ENABLED`、`SPIDER_SHM_ROOT`、`SPIDER_SHM_SLOT_COUNT`、
-    /// `SPIDER_SHM_SLOT_SIZE` 优先于配置文件。
+    /// `SPIDER_CLOSE_TASK_TIMEOUT_MS`、`SPIDER_SHM_ENABLED`、`SPIDER_SHM_ROOT`、
+    /// `SPIDER_SHM_SLOT_COUNT`、`SPIDER_SHM_SLOT_SIZE` 优先于配置文件。
     pub fn load() -> Result<Self, ConfigError> {
         let path = env::var("SPIDER_CONFIG").unwrap_or_else(|_| "config.toml".into());
         Self::load_from_path(&path)
@@ -182,8 +193,9 @@ impl Config {
 
     /// 热更新：重新读取并校验 `path`；失败时返回 Err 且整体保留旧值。
     ///
-    /// 合法时安全运行参数（`poll_interval_secs`、`cycle_timeout_ms`、`holidays`、
-    /// `shm.enabled`、`legacy_retention_enabled`）立即生效；结构性参数
+    /// 合法时安全运行参数（`poll_interval_secs`、`cycle_timeout_ms`、
+    /// `close_task_timeout_ms`、`holidays`、`shm.enabled`、`legacy_retention_enabled`）
+    /// 立即生效；结构性参数
     /// （`watchlist`/`periods`/`psql`/`source_timeout_ms`/源 URL/`trading_hours`/
     /// `shm.root`/`shm.slot_count`/`shm.slot_size`/`keep_*_days`）变更被忽略并保留旧值
     /// （记 warn「需重启」）。
@@ -212,6 +224,7 @@ impl Config {
         }
         self.poll_interval_secs = new.poll_interval_secs;
         self.cycle_timeout_ms = new.cycle_timeout_ms;
+        self.close_task_timeout_ms = new.close_task_timeout_ms;
         self.holidays = new.holidays;
         self.shm.enabled = new.shm.enabled;
         self.legacy_retention_enabled = new.legacy_retention_enabled;
@@ -220,10 +233,27 @@ impl Config {
     }
 
     /// 启动校验：源预算必须为正，且 cycle 预算至少覆盖三源各尝试一次；
+    /// 各项超时（`close_task_timeout_ms`/`psql.acquire_timeout_ms`/
+    /// `psql.statement_timeout_ms`）必须 > 0；
     /// `[shm]` 几何必须合法（slot_count 为 2 的幂且非 0、slot_size ≥ 64）。
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.source_timeout_ms == 0 {
             return Err(ConfigError::Invalid("source_timeout_ms 必须大于 0".into()));
+        }
+        if self.close_task_timeout_ms == 0 {
+            return Err(ConfigError::Invalid(
+                "close_task_timeout_ms 必须大于 0".into(),
+            ));
+        }
+        if self.psql.acquire_timeout_ms == 0 {
+            return Err(ConfigError::Invalid(
+                "psql.acquire_timeout_ms 必须大于 0".into(),
+            ));
+        }
+        if self.psql.statement_timeout_ms == 0 {
+            return Err(ConfigError::Invalid(
+                "psql.statement_timeout_ms 必须大于 0".into(),
+            ));
         }
         if self.cycle_timeout_ms < self.source_timeout_ms.saturating_mul(3) {
             return Err(ConfigError::Invalid(format!(
@@ -269,6 +299,21 @@ impl Config {
     fn apply_env(&mut self) -> Result<(), ConfigError> {
         if let Ok(v) = env::var("SPIDER_PSQL_DSN") {
             self.psql.dsn = v;
+        }
+        if let Ok(v) = env::var("SPIDER_PSQL_ACQUIRE_TIMEOUT_MS") {
+            self.psql.acquire_timeout_ms = v.parse().map_err(|e| {
+                ConfigError::Env(format!("SPIDER_PSQL_ACQUIRE_TIMEOUT_MS 非法: {e}"))
+            })?;
+        }
+        if let Ok(v) = env::var("SPIDER_PSQL_STATEMENT_TIMEOUT_MS") {
+            self.psql.statement_timeout_ms = v.parse().map_err(|e| {
+                ConfigError::Env(format!("SPIDER_PSQL_STATEMENT_TIMEOUT_MS 非法: {e}"))
+            })?;
+        }
+        if let Ok(v) = env::var("SPIDER_CLOSE_TASK_TIMEOUT_MS") {
+            self.close_task_timeout_ms = v
+                .parse()
+                .map_err(|e| ConfigError::Env(format!("SPIDER_CLOSE_TASK_TIMEOUT_MS 非法: {e}")))?;
         }
         if let Ok(v) = env::var("SPIDER_POLL_INTERVAL_SECS") {
             self.poll_interval_secs = v

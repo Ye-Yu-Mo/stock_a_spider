@@ -26,6 +26,27 @@ pub enum PipelineError {
     Db(#[from] sqlx::Error),
 }
 
+/// Close 分支单步执行结果（M19）：超时 drop future，不标记成功，下一轮重试。
+#[derive(Debug, PartialEq, Eq)]
+pub enum CloseStep<T> {
+    Done(T),
+    TimedOut,
+    Failed(String),
+}
+
+/// 给 Close 分支的单个 future 套 `timeout`：`Ok(v)`→`Done(v)`、`Err(e)`→`Failed(e.to_string())`、
+/// 超时→`TimedOut`（future 被 drop）。
+pub async fn run_close_step<T, F>(timeout: std::time::Duration, fut: F) -> CloseStep<T>
+where
+    F: std::future::Future<Output = Result<T, PipelineError>>,
+{
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(value)) => CloseStep::Done(value),
+        Ok(Err(err)) => CloseStep::Failed(err.to_string()),
+        Err(_) => CloseStep::TimedOut,
+    }
+}
+
 /// 单轮 cycle 统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CycleStats {

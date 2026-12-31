@@ -11,6 +11,12 @@ use crate::symbol::{
 use market_protocol::v1::{Kline, Period, Quote, Symbol, Tick};
 use sqlx::postgres::{PgConnection, PgPoolOptions};
 use sqlx::{PgPool, Row};
+use std::time::Duration;
+
+/// 默认连接池获取连接超时（毫秒）。
+pub const DEFAULT_ACQUIRE_TIMEOUT_MS: u64 = 5_000;
+/// 默认每连接 `statement_timeout`（毫秒）。
+pub const DEFAULT_STATEMENT_TIMEOUT_MS: u64 = 10_000;
 
 /// 数据库封装。
 #[derive(Debug, Clone)]
@@ -63,23 +69,54 @@ impl KlineRecord {
 }
 
 impl Db {
-    /// 创建连接池。
+    /// 创建连接池（默认 pool acquire 5000ms / 每连接 statement_timeout 10000ms）。
     pub async fn connect(dsn: &str) -> Result<Self, sqlx::Error> {
-        let pool = PgPoolOptions::new().max_connections(5).connect(dsn).await?;
+        Self::connect_with_timeouts(
+            dsn,
+            Duration::from_millis(DEFAULT_ACQUIRE_TIMEOUT_MS),
+            Duration::from_millis(DEFAULT_STATEMENT_TIMEOUT_MS),
+        )
+        .await
+    }
+
+    /// 创建连接池：`acquire_timeout` 为池获取连接超时；`statement_timeout` 在每条新连接
+    /// 建立时经 `after_connect` 设置，语句超时只取消语句，不破坏连接池。
+    pub async fn connect_with_timeouts(
+        dsn: &str,
+        acquire_timeout: Duration,
+        statement_timeout: Duration,
+    ) -> Result<Self, sqlx::Error> {
+        let statement_timeout = statement_timeout_set_sql(statement_timeout);
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .acquire_timeout(acquire_timeout)
+            .after_connect(move |conn, _meta| {
+                let statement_timeout = statement_timeout.clone();
+                Box::pin(async move {
+                    sqlx::query(&statement_timeout).execute(&mut *conn).await?;
+                    Ok(())
+                })
+            })
+            .connect(dsn)
+            .await?;
         Ok(Self { pool })
     }
 
     /// 创建连接到指定 schema 的连接池，供隔离集成测试使用。
     ///
-    /// `search_path` 在每条连接建立时设置，避免连接池中的新连接回到 `public`。
+    /// `search_path` 与默认 10000ms `statement_timeout` 在每条连接建立时设置，
+    /// 避免连接池中的新连接回到 `public` 或失去语句超时。
     pub async fn connect_in_schema(dsn: &str, schema: &str) -> Result<Self, sqlx::Error> {
         let schema = quote_identifier(schema);
         let search_path = format!("{schema}, public");
+        let statement_timeout =
+            statement_timeout_set_sql(Duration::from_millis(DEFAULT_STATEMENT_TIMEOUT_MS));
         let pool = PgPoolOptions::new()
             .max_connections(5)
             .after_connect(move |conn, _meta| {
                 let schema = schema.clone();
                 let search_path = search_path.clone();
+                let statement_timeout = statement_timeout.clone();
                 Box::pin(async move {
                     sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
                         .execute(&mut *conn)
@@ -88,6 +125,7 @@ impl Db {
                         .bind(search_path)
                         .execute(&mut *conn)
                         .await?;
+                    sqlx::query(&statement_timeout).execute(&mut *conn).await?;
                     Ok(())
                 })
             })
@@ -403,4 +441,9 @@ async fn upsert_kline_with_conn(
 
 fn quote_identifier(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+/// 生成设置连接级 `statement_timeout` 的 SQL；毫秒数取 `u64`/`u128` 数值，直接内插无注入。
+fn statement_timeout_set_sql(timeout: Duration) -> String {
+    format!("SET statement_timeout = '{}ms'", timeout.as_millis())
 }
