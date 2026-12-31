@@ -1,6 +1,8 @@
 # equity_daily 环境维度、账户口径与切换方案（R-CON-01 / stock_a_spider M12）
 
-> 状态：草案（2026-12-30，plan@stock_a_spider，只读/方案）；**不改 schema、不执行 DDL、不写代码、不部署**。
+> **SUPERSEDED（2026-12-31，G18）**：本文的 S1（ALTER 旧 `equity_daily` 加 env 列 + 换 PK）与 `docs/sql/0003_equity_daily_env.sql` 已作废、禁止执行；用户已定方案 A——新建独立表 `stock_a_spider.equity_daily_env`，旧表 `equity_daily` 冻结只读、不 ALTER。权威 DDL/契约见 `market_data/docs/equity-env-schema-20261230.md` §2 与 `market_data/docs/equity-read-interface-20261230.md`；本文件仅留作历史/口径参考。
+
+> 状态：**SUPERSEDED 历史草案（G18，2026-12-31 见文首注）**；原文 2026-12-30，plan@stock_a_spider，只读/方案；**不改 schema、不执行 DDL、不写代码、不部署**。
 > 关联：market_data **M283**（export 锁/重试可靠性与可见告警、最小 writer 规格）、**M284**（EquityBatch/snapshot exporter + equity EnvRegistry seed）；infra **M95**（中央 EnvRegistry 格式 + 快照交付）；新 Console 只读消费。
 > 事实基准：ops 2026-12-30 10:58Z 只读实测（PG `equity_daily`）+ 本机仓内文档/源码；标 **U** = 待 ops/用户确认。
 
@@ -23,15 +25,15 @@
 | 缺口 | 缺日 11-25、12-01、12-03；12-08 仅 4 账户（partial）；12-04 仅 5 账户；crypto 行 `market_value=NULL` + `market_value_status=unavailable`（D55） | `docs/data/offline-data.md:81`；`docs/decisions/decisions.md:845-855` |
 | 旧导出 | legacy `archive/equity` Parquet（9 列，mtime 12-15 11:49Z；export_equity 12-29 10:10Z 日志「跳过（有写者在跑）」2 行）；canonical `equity/daily`（9 列，无 env/market_value_status；12-21/22/23 verify fail no common columns） | ops 10:58Z；`market_data/docs/equity-archive-canonical.md`；`docs/data/online-data.md:100` |
 
-## 2. 表结构 / 键方案（推荐 S1）
+## 2. 表结构 / 键方案（历史草案；S1 已作废，G18 最终采用方案 A = 新建 `equity_daily_env` 表，权威 DDL 见 `market_data/docs/equity-env-schema-20261230.md` §2）
 
-- **S1（推荐）**：`equity_daily` additive 两列 + 新 PK。
+- **S1（原推荐；SUPERSEDED 已作废，禁止执行）**：`equity_daily` additive 两列 + 新 PK。
   - `env_class TEXT NOT NULL DEFAULT ''`、`env_sub TEXT NOT NULL DEFAULT ''`；
   - 旧 PK `equity_daily_pkey (trade_date,market,account)` → `equity_daily_env_pkey (trade_date,market,account,env_class,env_sub)`；
   - 旧 215 行迁移后 `env_class=''`/`env_sub=''` = **legacy_unknown**，不推断、不进 sim/live 环境视图；
-  - DDL 草案：`docs/sql/0003_equity_daily_env.sql`（active draft，不进 `migrations/`）；回滚：`docs/sql/0003_equity_daily_env_rollback.sql`（含跨 env 重复行保护：有重复即 RAISE，不删行）；
+  - DDL 草案：`docs/sql/0003_equity_daily_env.sql`（**SUPERSEDED 历史草案，禁止执行**，不进 `migrations/`）；回滚：`docs/sql/0003_equity_daily_env_rollback.sql`（**SUPERSEDED，禁止执行**；含跨 env 重复行保护：有重复即 RAISE，不删行）；
   - 锁/窗口：表仅 215 行，ALTER/换 PK 毫秒-秒级，需 ACCESS EXCLUSIVE；ops 只读预检无长事务 + PSI 低 + 避开 09:35–09:40Z 写入、10:10Z export、10:20Z retention；`lock_timeout=5s` 失败即回滚。
-- **S2（备选）**：新建 `equity_daily_env` 表（PK 含 env）+ 旧表冻结只读；缺点：export/读模型双表，改动面更大，不推荐。
+- **S2（原备选；G18 已按此方向定为方案 A：新建 `equity_daily_env` 表 + 旧表冻结只读，权威 DDL/契约见 `market_data/docs/equity-env-schema-20261230.md` §2，本行原「不推荐」判断作废）**：新建 `equity_daily_env` 表（PK 含 env）+ 旧表冻结只读；缺点：export/读模型双表，改动面更大，不推荐。
 - **S3**：单列 `env_key`（如 `sim:paper`）做 PK 尾列；与 Envelope 两列不对齐、校验弱，不推荐。
 
 **Writer 写入契约（market_data M283）**：
@@ -79,7 +81,7 @@ Envelope：`schema_version, env_class, env_sub, env_source, market, account_ref,
 - 验收：连续 ≥2 个交易日（或同一日两次采样）5 账户 0 diff（容差 0.01；crypto 仅比 equity/cash，mv 均 NULL）；任何 diff 定位后修 adapter 重跑，不放宽。
 
 **阶段 2 — 审批 + 原子切换（任何时刻 ≤1 个 writer）**：
-- 用户/main 批准后走 ops_request/ops_apply：先部署新代码/配置/DDL（0003 迁移）+ 新 cron（09:35Z），**保持 disabled**；
+- 用户/main 批准后走 ops_request/ops_apply：先部署新代码/配置/DDL（0003 迁移已 SUPERSEDED 禁止执行；实际执行 market_data 新表 `equity_daily_env` DDL）+ 新 cron（09:35Z），**保持 disabled**；
 - 选同一低峰窗：停旧 `console.service`（或停其 equity 写路径；OP-CLEAN-1 该步由 ops 执行）→ 立即 enable 新 cron（或单跑一次）→ 核对新行 source=`sampler:market_data:<sha>`、written_at；无论结果如何旧 console 不再被自动拉起（回滚须用户明批，不默认）；
 - 单写锁：新 writer 用文件锁/flock（如 `~/data/state/equity_writer.lock`）防并发双实例；UPSERT 幂等；若侦探到旧 writer 仍在写（同 trade_date 行 source 仍出现 console:sampler 且 written_at 晚于新 writer）→ fail-closed 告警、停写、上报；
 - 切换窗避开 09:35–09:40Z 写入、10:10Z export、10:20Z retention。
@@ -92,7 +94,7 @@ Envelope：`schema_version, env_class, env_sub, env_source, market, account_ref,
 **回滚**：
 - 失败 → 暂停新 cron（disable）+ 告警；**保留历史行（allow_migrating=false，不删不清理）**；已写的新行带 source/env 列可识别，不手改 PG；
 - 是否临时恢复旧 console 写入 = 需用户明批（不默认；D276 弃用）；不恢复时按冻结口径 B 展示到实际最后日期；
-- Schema 回滚仅在无跨 env 重复行时执行 `0003_equity_daily_env_rollback.sql`（先停 writer，ops 审批）。
+- Schema 回滚仅在无跨 env 重复行时执行 `0003_equity_daily_env_rollback.sql`（先停 writer，ops 审批）。（G18：该文件已标 SUPERSEDED、禁止执行；方案 A 新表回滚见 `market_data/docs/equity-env-schema-20261230.md` §2。）
 
 ## 6. 验收（离线 TDD 可先跑；本 M12 仅契约/DDL 草案，实现见 M283/M284）
 
@@ -106,7 +108,7 @@ Envelope：`schema_version, env_class, env_sub, env_source, market, account_ref,
 
 ## 7. 分工 / 依赖 / 待核实（U）
 
-- **stock_a_spider M12**（本文件 + 0003 DDL 草案 + TODO-M12）：表/schema/env 键/历史口径/账户映射/EquityBatch 契约/切换方案；docs-only，`tdd:false`。
+- **stock_a_spider M12**（本文件 + 0003 DDL 草案 + TODO-M12）：表/schema/env 键/历史口径/账户映射/EquityBatch 契约/切换方案；docs-only，`tdd:false`。**（2026-12-31 G18：本文件的 S1/0003 ALTER 草案已 SUPERSEDED，权威 DDL/契约为 market_data `docs/equity-env-schema-20261230.md` §2 的 `equity_daily_env` 新表；标注见本仓 M13。）**
 - **market_data M283**：export_equity 锁/重试/告警排查（archive mtime 12-15、`.archive.lock` skip）+ 最小 writer `sample_equity_daily.py` 规格与实现；**M284**：EquityBatch/snapshot exporter + equity EnvRegistry seed。
 - **infra M95**：中央 EnvRegistry 格式 + 快照包（manifest/_SUCCESS/原子写/保留 N 批）+ 落盘通道。
 - 依赖顺序：ops 只读抽取 console sampling 配置（0.5h，OP-CLEAN-1 hold 期间）→ M12 契约/DDL 草案 → M283/M284 实现+离线 TDD（shadow 模式）→ 用户/proxy 审批 → ops DDL 0003 + 部署 writer/cron/snapshot → shadow 比对 ≥2 交易日 → 审批原子切换（停旧 console + 启新 cron）→ 切换后核验 ≥3 交易日 → OP-CLEAN-1 其余部分按 ops 排期。Console 接口/回放不等清理窗。

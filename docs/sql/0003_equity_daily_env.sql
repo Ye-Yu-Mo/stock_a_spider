@@ -1,8 +1,10 @@
 -- 0003: equity_daily env dimension (R-CON-01 / stock_a_spider M12).
 --
--- STATUS (2026-12-30): ACTIVE DRAFT — 待 ops@infra 审批后低峰执行
--- （ops_request → 批准 → ops_apply）；不进 migrations/（sqlx::migrate! 在 spider 启动时跑，
--- 且本表写者/owner 是 market_data 的最小 writer，不是 spider）。
+-- STATUS (2026-12-31): SUPERSEDED — 作废草案，禁止执行（G18）。
+-- 用户已定权益走方案 A：新建独立表 stock_a_spider.equity_daily_env，旧表 equity_daily 冻结只读、不 ALTER。
+-- 权威 DDL 为 market_data docs/equity-env-schema-20261230.md §2（M283/M284 accepted 实现读写新表）。
+-- 本文件（S1：ALTER 旧 equity_daily 加 env 列 + 换 PK）与方案 A 及 M283/M284 互斥，仅留作历史记录；
+-- 不进 migrations/；任何情况下不得由 ops 执行。data-main 2026-12-31 标注（经 Proxy Main 转达 console-main G18）。
 --
 -- 目的：equity_daily 旧 PK (trade_date, market, account) 无法区分「同名账户跨环境」
 -- （如 crypto/perp_combo 同名 paper journal 与 150U 实盘子账户）。additive 两列 +
@@ -18,7 +20,7 @@
 -- 其它 leaf 重 IO 窗并发；执行前由 ops 只读预检锁/长事务/PSI 并留档。
 --
 -- Target: public.equity_daily in stock_a_spider (leaf PostgreSQL 16, 5432).
--- Run through psql (single transaction is fine; table is tiny):
+-- Run through psql (历史执行说明，已作废——禁止执行；下方安全门会立即中止事务):
 --   docker exec -i stock_a_spider_pg psql -U postgres -d stock_a_spider -X -v ON_ERROR_STOP=1 \
 --     < docs/sql/0003_equity_daily_env.sql
 -- Preconditions (ops read-only precheck):
@@ -30,6 +32,14 @@
 -- Rollback: docs/sql/0003_equity_daily_env_rollback.sql
 
 BEGIN;
+
+-- 安全门（SUPERSEDED/G18，2026-12-31）：即使被误执行也立即中止事务，不执行下方任何历史 DDL。
+-- 口径以 market_data docs/equity-env-schema-20261230.md §2 新表 stock_a_spider.equity_daily_env 为准。
+DO $$
+BEGIN
+    RAISE EXCEPTION '0003_equity_daily_env.sql is SUPERSEDED (G18) and must not be executed; use market_data/docs/equity-env-schema-20261230.md section 2 (new table stock_a_spider.equity_daily_env) instead.';
+END;
+$$;
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';

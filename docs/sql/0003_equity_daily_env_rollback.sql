@@ -1,6 +1,7 @@
 -- Rollback for 0003: drop env PK/columns, restore old PK (trade_date, market, account).
 --
--- STATUS (2026-12-30): ACTIVE DRAFT — only after user/main approval via ops_request/ops_apply.
+-- STATUS (2026-12-31): SUPERSEDED — 随 0003_equity_daily_env.sql 作废（G18），禁止执行；
+-- 方案 A 新建 equity_daily_env 表，旧表不 ALTER；回滚见 market_data docs/equity-env-schema-20261230.md。
 -- WARNING: restoring the old PK fails if the same (trade_date, market, account) exists in more
 -- than one env. Before running, check:
 --   SELECT trade_date, market, account, count(*) FROM public.equity_daily
@@ -11,6 +12,13 @@
 -- paused first (ops + market_data coordination) to avoid write failures.
 
 BEGIN;
+
+-- 安全门（SUPERSEDED/G18，2026-12-31）：即使被误执行也立即中止事务，不执行下方任何历史回滚 DDL。
+DO $$
+BEGIN
+    RAISE EXCEPTION '0003_equity_daily_env_rollback.sql is SUPERSEDED (G18) and must not be executed; use market_data/docs/equity-env-schema-20261230.md section 2 for the new table plan.';
+END;
+$$;
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';

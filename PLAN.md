@@ -1,6 +1,11 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.15，2026-12-30**，`plan@stock_a_spider` 更新；**v0.15 / 新增 M12（R-CON-01 权益读模型/环境维度契约）**——
+> 状态：**v0.16，2026-12-31**，`plan@stock_a_spider` 更新；**v0.16 / 新增 M13（G18 SUPERSEDED 标注 0003 equity DDL 草案，docs-only）**——
+> 用户 2026-12-31 item 32 定权益生产切换走**方案 A**（新建 `stock_a_spider.equity_daily_env` 表 + market_data 新 writer，M283/M284）；
+> G18 resolved：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` + `_rollback.sql` 顶部标 SUPERSEDED、禁止执行
+> （保留历史草案文本；SQL 加 fail-closed 安全门防误执行），权威 DDL/契约以 `market_data/docs/equity-env-schema-20261230.md` §2 为准；
+> 旧表 `equity_daily` 冻结只读、不 ALTER；不改 schema、不执行 DDL、不删历史文件、不 push。
+> v0.15 / 新增 M12（R-CON-01 权益读模型/环境维度契约）——
 > 全新 Console 第一批接口需求 R-CON-01（main 10:20Z）+ proxy 10:02Z/10:32Z/10:34Z 审核要求 + main 10:45Z 任务号分配
 > （stock_a_spider 侧 + market_data **M283** writer/export 锁 + **M284** EquityBatch/snapshot exporter + infra **M95**）；
 > 产出 `docs/equity-daily-env-schema.md`（`equity_daily` additive `env_class/env_sub` + 新 PK
@@ -27,7 +32,8 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.15
+> 版本：v0.16
+> v0.16（2026-12-31）：新增 M13（G18 SUPERSEDED 标注 R-CON-01 0003 ALTER 草案；方案 A 新表 `equity_daily_env` 为准；docs-only，不改 schema/不执行 DDL）。
 > v0.15（2026-12-30）：R-CON-01 权益读模型/环境维度 M12（`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` +
 > `_rollback.sql` active 草案、`TODO-M12.md`）；docs-only，不改 schema/不执行 DDL/不写代码/不部署。
 > v0.14（2026-12-24）：P1 `babc59555` 重开 P2——`docs/klines-tw-1m-index.md` v4、`docs/sql/0002_*` active 草案、
@@ -182,6 +188,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M6 | Track C：单 fetcher 唯一外部拉取点 → SHM 发布 + 同进程单写 PG 热库 + 停旧 WS/内部清理 | 帧先发布；表结构不变可回滚；停重复/旧路径 |
 | M7 | Track C：7 天热库/每日 Parquet 收口 + 不可再生录制（按签核）+ D103 切换/回滚 runbook | 协调 market_data 导出 cron/7d guard；ops 切换，旧线保留 ~1 周 |
 | M8 | 后续修复：cycle_timeout 指标化/调优 + SHM-serial/PG 事务顺序语义 + serial gap 验收口径（2026-12-16 立项，今天不改，排期后续） | 278 次超时/31 个 serial gap 的已知缺陷可观测、可调优、口径固化 |
+| M13 | G18 SUPERSEDED 标注 0003 equity DDL 草案（docs-only） | 旧 S1/0003 ALTER 草案作废、指向 market_data 方案 A 新表 `equity_daily_env` DDL；防误执行安全门；文档/工作区收口 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -568,7 +575,7 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    env 账户映射与 effective 范围、历史 env 规则（不推断/legacy_unknown/quarantine）、EquityBatch/quarantine/错误语义、
    切换连续性与回滚、验收清单、分工/依赖/U。
 2. `docs/sql/0003_equity_daily_env.sql` + `0003_equity_daily_env_rollback.sql`：active 草案（不进 migrations；
-   回滚含跨 env 重复行 RAISE 保护，不删行；仅 ops 审批后执行）。
+   回滚含跨 env 重复行 RAISE 保护，不删行；仅 ops 审批后执行）。（**2026-12-31 G18：S1/0003 已 SUPERSEDED、禁止执行；权威 DDL 改为 market_data §2 新表 `equity_daily_env`，见 § M13；本项仅作历史记录。**）
 3. **离线契约实现与测试（离线 TDD，不连 PG/不写生产 DB）**：只读契约校验器/样例 fixtures（EquityBatch Envelope/rows/coverage/
    quarantine、EnvRegistry equity seed 含 effective 范围、legacy_unknown 规则、跨环境同名账户/同 COID 隔离、脱敏、回放）
    + Python 测试与证据 `docs/evidence/M12.jsonl`；不部署、不改 live/PAUSE/ARM、不 push。
@@ -586,6 +593,34 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 - [ ] 离线契约实现 + TDD 测试 green + `docs/evidence/M12.jsonl`（离线、无生产 DB、无部署）；目标 ≤2026-12-30 15:00Z。
 - [ ] 与 market_data M283/M284、infra M95 双向确认；ops T2 只读抽取 console 配置与基线（待 proxy/user 明批或只读快照）；
   T5 DDL 迁移与 T7 切换核验另走 ops（本 M 只交契约/离线验收）。
+
+---
+
+### M13 — G18 SUPERSEDED 标注 0003 equity DDL 草案（docs-only）
+
+> 2026-12-31 · 用户 item 32 决定（权益生产切换走方案 A：新建 `equity_daily_env` 表 + market_data 新 writer）+
+> G18 resolved（data-main 04:30Z 标 SUPERSEDED；infra/ops-main 03:00Z 确认不执行旧 DDL）+ data-main item 234。
+> **结论**：stock_a_spider M12 的 S1 方案（ALTER 旧 `equity_daily` 加 `env_class/env_sub` + 换 PK）与旧 `equity_daily` 冻结只读的方案 A 互斥；
+> 用户已批方案 A，权威 DDL/契约为 `market_data/docs/equity-env-schema-20261230.md` §2（`CREATE TABLE stock_a_spider.equity_daily_env`，
+> PK `(trade_date, env_class, env_sub, market, account)`）；本仓 0003 ALTER 草案整体作废、仅留历史参考、禁止执行。
+
+#### 交付物
+
+1. `docs/equity-daily-env-schema.md`：顶部 SUPERSEDED（G18）横幅与指针（保留历史文本；修正「推荐 S1 / active draft / S2 不推荐」等与方案 A 冲突的措辞）。
+2. `docs/sql/0003_equity_daily_env.sql` + `0003_equity_daily_env_rollback.sql`：文件头 SUPERSEDED 标注 + fail-closed 安全门
+   （`DO $$ RAISE EXCEPTION ... $$` 置于 `BEGIN;` 后，即使误执行也立即中止、不执行任何历史 DDL）；保留历史 DDL 文本。
+3. `PLAN.md` v0.16 / `TODO-M13.md`；证据 `docs/evidence/M13.jsonl`；docs-only 本地提交（不 push，经 commit_request 由 data-main 审批）。
+
+#### 不做
+
+- 不执行 DDL / 不改 schema / 不改旧表 / 不删行 / 不删历史文件；不改 `src/**`、`tests/**`、`migrations/**`、`python/**`；
+- 不改 `docs/agent-questions.md`（已跟踪且无改动，plan 无写权限）；不部署/不 ssh/不 push；不碰其它仓。
+
+#### 验收标准
+
+- [x] 三份文件按 G18 明确标 SUPERSEDED 并指向 `market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `equity_daily_env`），历史草案文本保留。
+- [x] SQL 加 fail-closed 安全门；现有离线契约测试（`tests/python/test_equity_contract.py`）仍全绿；无 schema/代码/测试改动。
+- [x] `scope_check(M13)` PASS；证据 `docs/evidence/M13.jsonl` exit 0；不 push。
 
 ---
 
@@ -610,6 +645,8 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 9. **M12（2026-12-30，R-CON-01）**：权益读模型/环境维度契约（`equity_daily` additive `env_class/env_sub` + 新 PK；旧行空串=legacy_unknown；
    EnvRegistry equity seed + effective 范围；EquityBatch/quarantine；切换连续性/回滚）；docs-only + SQL 草案 + 离线契约测试；
    与 market_data **M283/M284**、infra **M95** 对齐；DDL/部署/切换由 ops 另走审批，OP-CLEAN-1 hold。
+10. **M13（2026-12-31，G18）**：M12 的 S1/0003 ALTER 草案已 SUPERSEDED（方案 A 新表 `equity_daily_env` 为准，market_data M283/M284 accepted 已实现读写新表）；
+   只做文档标 SUPERSEDED + SQL 防误执行安全门；旧表 `equity_daily` 保持冻结只读、不 ALTER；不执行 DDL/不改 schema。
 
 ---
 
@@ -666,3 +703,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.13 | 2026-12-23 | main 授权新增 M11 CI harness 修复（run 50806495597 triage：ubuntu __pycache__ 脏树 / macos PEP 668）：.gitignore + ci.yml；TODO-M11.md |
 | v0.14 | 2026-12-24 | P1 `babc59555`（高 IO 25.2 s）重开 P2：`docs/klines-tw-1m-index.md` v4、`docs/sql/0002_*` active 草案（最小部分覆盖索引 `idx_klines_tw_1m_ts_code` + DROP CIC 回滚）、M10 v4（ops 低峰条件窗口执行单/ops_request 建议/ETA、TW 1m retention 核实结论与条件 scoped apply、plan@market_data 对齐点）；只读/规划，不改 schema/不执行 DDL |
 | v0.15 | 2026-12-30 | 新增 M12（R-CON-01 权益读模型/环境维度契约）：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` + `_rollback.sql` active 草案（additive `env_class/env_sub` + 新 PK）、`TODO-M12.md`；旧行空串=legacy_unknown 不推断；切换连续性/回滚；离线契约测试；docs-only/SQL 草案/不改 schema/不执行 DDL |
+| v0.16 | 2026-12-31 | 新增 M13（G18）：M12 的 S1/0003 ALTER 草案整体 SUPERSEDED（方案 A 新表 `equity_daily_env` 为准，权威 DDL 见 `market_data/docs/equity-env-schema-20261230.md` §2）；`docs/equity-daily-env-schema.md` + `docs/sql/0003_*` 标 SUPERSEDED 并加 SQL fail-closed 安全门；`TODO-M13.md`；docs-only/不改 schema/不执行 DDL/不删历史文件/不 push |
