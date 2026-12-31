@@ -160,6 +160,13 @@ impl KlineAggregator {
     ///
     /// 同一交易日已收盘（调用过 `finalize_all`/`finalize_day`）后的样本不再改动已收 bar。
     pub fn feed(&mut self, symbol: &Symbol, quote: &Quote) -> Vec<Kline> {
+        // 无效价（缺失/非有限/≤0）样本整条忽略：不建/不改 bar、不 rollover、不动 closed_days。
+        if !quote
+            .price
+            .is_some_and(|price| price.is_finite() && price > 0.0)
+        {
+            return Vec::new();
+        }
         let day = cn_day_start(quote.ts.expect("quote ts present"));
         if self.closed_days.contains(&(symbol.clone(), day)) {
             return Vec::new();

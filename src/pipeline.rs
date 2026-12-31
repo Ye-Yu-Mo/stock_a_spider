@@ -54,7 +54,7 @@ pub struct CycleStats {
     pub ticks: usize,
     pub klines: usize,
     pub snapshots: usize,
-    /// 本轮因 quote 日期不是当日（东八区自然日）而跳过的标的数。
+    /// 本轮因 quote 日期不是当日（东八区自然日）或价格无效（缺失/非有限/≤0）而跳过的标的数。
     pub stale: usize,
     /// 本轮成功写入 SHM 的 Quote/Tick/Bar 帧数。
     pub frames_quote: usize,
@@ -398,8 +398,12 @@ impl Pipeline {
             }
             let QuoteData { quote, snapshot } = data;
             let quote_ts = quote.ts.expect("quote ts present");
-            if !quote_day_matches(now_ms, quote_ts) {
-                // 陈旧行情（节假日/源延迟）：整条不写帧也不写 PG，避免覆盖已收盘日线。
+            let price_valid = quote
+                .price
+                .is_some_and(|price| price.is_finite() && price > 0.0);
+            if !quote_day_matches(now_ms, quote_ts) || !price_valid {
+                // 陈旧行情（节假日/源延迟）或无效价（缺失/非有限/≤0）：整条不写帧也不写 PG，
+                // 避免覆盖已收盘日线或污染 active bar / SHM last=0。
                 stats.stale += 1;
                 continue;
             }
