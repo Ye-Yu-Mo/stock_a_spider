@@ -230,7 +230,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M15 | docs 真源收口（docs-only，item 280） | 新增 `docs/index.md` 文档索引唯一真源（真源表 + 文档规则）；权威/现行文档头部 `last_verified: 2026-12-31`；historical 文档头部状态行；`docs/truth-inventory-20261231.md` 增补；不改代码/测试/schema/DDL |
 | M16 | P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD；audit item 309） | epoch 变更清环（write_count/dropped=0、槽清零）+ 旧 reader Stale / reopen 清 cursor 契约；修重启/热切换后 `read_since(0, SymbolId(1))` 丢新帧（**已提交/已合并 e8a6a682**，approval ap-mybwm7w9-558584；post-merge E19/E20 exit 0） |
 | M17 | P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD；audit item 309） | 只 finalize 归属当日的 M1–M60/D1；W1/Month1 走 rollover/`finalize_all`；日关闭标记不丢；周一 finalize 不含 W1（**已提交/已合并 bea2351e**，lane commit 0663f6ea / approval ap-myby3g6o-972c20；post-merge E13/E14 exit 0） |
-| M18 | P1 #3 price≤0 行情污染 bar/SHM（TDD；audit item 309） | pipeline 对 price 缺失/非有限/≤0 按 stale 跳过（无帧无 PG 无 bar）；aggregator 防御；`LAST_MISSING` 口径含 ≤0；停牌 0 价不建/不改 bar |
+| M18 | P1 #3 price≤0 行情污染 bar/SHM（TDD；audit item 309） | pipeline 对 price 缺失/非有限/≤0 按 stale 跳过（无帧无 PG 无 bar）；aggregator 防御；`LAST_MISSING` 口径含 ≤0；停牌 0 价不建/不改 bar（**已提交/已合并 67437b7b**，lane commit 813de0a5 / approval ap-mybzfd28-3870fc；post-merge E10 exit 0） |
 | M19 | P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD；audit item 309） | `run_close_step` 超时（warn/retry 不 mark）+ `close_task_timeout_ms`；`psql.acquire_timeout_ms/statement_timeout_ms`；never-returning stub 下循环继续推进（**已提交/已合并 3af54d44**，lane commits cddd9045 + 5559b07（TODO 冲突标记修） / approvals ap-mybyete7-6cd1e2 + ap-mybykd68-b7ffb8；post-merge E19 exit 0） |
 | M20 | P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD；audit item 309） | 并发请求保持顺序 + 首错/缺失早退 abort；5 标的 × 200ms 延迟在 800ms 预算内完成（**已提交/已合并 92409ad7**，lane commit 2a27ff90 / approval ap-myby3id4-8f3a81；post-merge E11/E12 exit 0） |
 | M21 | 文档基准 HEAD-agnostic 小修（docs-only；audit item 341 FAIL-1） | `docs/index.md:3` 去写死 canonical HEAD `79b7118`；统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验 `git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；文档规则/索引/truth-inventory/PLAN 同步；`README.md` 由 main 同步；不改代码/测试 |
@@ -762,6 +762,7 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ### M18 — P1 #3 price≤0 行情污染 bar/SHM（TDD）
 
+> **状态：已验收/已提交/已合并**（lane `stock_a_spider-M18-7ad202` commit `813de0a5`；merge commit `67437b7b6c1766c491ea64a6073011c31dac607f`；approval `ap-mybzfd28-3870fc`；lane released；post-merge E10 scoped 回归 + PG pipeline_price_validation/pipeline_integration exit 0；品味评分 🟢；非阻塞观察：有效价谓词三处重复，出现第 4 处再收公共函数）。
 > 2027-01-01 · audit item 309 P1 #3。源码复核：`src/source/mod.rs:125-132`（空/`-`→0.0，停牌语义保留）；`src/pipeline.rs` 只判日期 stale，未校验 price>0，
 > 0 价进入 `KlineAggregator`（`src/kline.rs` `start_bar/feed` 用 `quote.price.expect`）→ 0 价 bar 与 SHM `last_e8=0`；`src/publisher.rs:406-408` `LAST_MISSING` 只判 None/非有限。
 > **方案**：pipeline 是校验边界——`quote.price` 缺失/非有限/≤0 → 按 stale 跳过（`stats.stale+=1`；无 SHM quote/tick/bar 帧、不喂 aggregator、不推进 serial/volume、不写 PG）；
