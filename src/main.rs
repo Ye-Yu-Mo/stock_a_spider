@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use stock_a_spider::config::Config;
 use stock_a_spider::db::Db;
 use stock_a_spider::metrics::{CycleMetrics, TimeoutMetrics};
-use stock_a_spider::pipeline::{Pipeline, TimeoutReport};
+use stock_a_spider::pipeline::{CloseStep, Pipeline, TimeoutReport, run_close_step};
 use stock_a_spider::publisher::Publisher;
 use stock_a_spider::scheduler::{LoopAction, TradingSession, cn_now};
 use stock_a_spider::source::{EastmoneySource, FallbackChain, SinaSource, TencentSource};
@@ -78,7 +78,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
          （legacy_retention_enabled 默认 false）"
     );
 
-    let db = Db::connect(&config.psql.dsn).await?;
+    let db = Db::connect_with_timeouts(
+        &config.psql.dsn,
+        Duration::from_millis(config.psql.acquire_timeout_ms),
+        Duration::from_millis(config.psql.statement_timeout_ms),
+    )
+    .await?;
     db.migrate().await?;
     let symbols = config.to_symbols()?;
     db.upsert_symbols(&symbols).await?;
@@ -227,23 +232,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } => {
                 if finalize_due {
                     let day_start = day_start_epoch_ms(day);
-                    match pipeline.finalize_day(day_start).await {
-                        Ok(count) => {
+                    let close_timeout = Duration::from_millis(config.close_task_timeout_ms);
+                    match run_close_step(close_timeout, pipeline.finalize_day(day_start)).await {
+                        CloseStep::Done(count) => {
                             tracing::info!(finalized = count, "收盘 finalize 完成");
                             session.mark_finalize_success(day);
                         }
-                        Err(err) => {
+                        CloseStep::TimedOut => {
+                            tracing::warn!(
+                                timeout_ms = config.close_task_timeout_ms,
+                                "收盘 finalize 超时，将重试"
+                            );
+                        }
+                        CloseStep::Failed(err) => {
                             tracing::warn!(error = %err, "收盘 finalize 失败，将重试");
                         }
                     }
                 }
 
                 if retention_due {
-                    match pipeline
-                        .run_retention(chrono::Utc::now().timestamp_millis())
-                        .await
-                    {
-                        Ok(Some(stats)) => {
+                    let close_timeout = Duration::from_millis(config.close_task_timeout_ms);
+                    let retention_fut =
+                        pipeline.run_retention(chrono::Utc::now().timestamp_millis());
+                    match run_close_step(close_timeout, retention_fut).await {
+                        CloseStep::Done(Some(stats)) => {
                             tracing::info!(
                                 ticks_deleted = stats.ticks_deleted,
                                 klines_deleted = stats.klines_deleted,
@@ -251,13 +263,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                             session.mark_retention_success(day);
                         }
-                        Ok(None) => {
+                        CloseStep::Done(None) => {
                             tracing::info!(
                                 "内部 retention 默认停用（7 天清理归 market_data pg_retention）；跳过"
                             );
                             session.mark_retention_success(day);
                         }
-                        Err(err) => {
+                        CloseStep::TimedOut => {
+                            tracing::warn!(
+                                timeout_ms = config.close_task_timeout_ms,
+                                "retention 清理超时，将重试"
+                            );
+                        }
+                        CloseStep::Failed(err) => {
                             tracing::warn!(error = %err, "retention 清理失败，将重试");
                         }
                     }

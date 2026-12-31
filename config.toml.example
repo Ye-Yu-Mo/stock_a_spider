@@ -1,7 +1,9 @@
 # stock_a_spider 配置样例（v0.7.0，M6 起）。
 # 复制为 config.toml 后按需修改；环境变量可覆盖
-# SPIDER_PSQL_DSN / SPIDER_POLL_INTERVAL_SECS / SPIDER_SOURCE_TIMEOUT_MS /
-# SPIDER_CYCLE_TIMEOUT_MS / SPIDER_SHM_ENABLED / SPIDER_SHM_ROOT /
+# SPIDER_PSQL_DSN / SPIDER_PSQL_ACQUIRE_TIMEOUT_MS / SPIDER_PSQL_STATEMENT_TIMEOUT_MS /
+# SPIDER_POLL_INTERVAL_SECS / SPIDER_SOURCE_TIMEOUT_MS /
+# SPIDER_CYCLE_TIMEOUT_MS / SPIDER_CLOSE_TASK_TIMEOUT_MS /
+# SPIDER_SHM_ENABLED / SPIDER_SHM_ROOT /
 # SPIDER_SHM_SLOT_COUNT / SPIDER_SHM_SLOT_SIZE / SPIDER_METRICS_PATH。
 # 旧 [push] 配置节 / SPIDER_WS_URL 等已移除并被忽略：旧配置文件仍可直接加载。
 
@@ -19,6 +21,9 @@ poll_interval_secs = 1
 source_timeout_ms = 800
 # 单轮 cycle 总预算（毫秒）；必须 ≥ 3 × source_timeout_ms，否则拒绝启动。
 cycle_timeout_ms = 4000
+# 收盘分支单步（finalize_day / run_retention）超时（毫秒），默认 30000；必须 > 0。
+# 超时/失败不标记成功，下一轮重试（不永久阻塞主循环）；属热更新安全参数。
+close_task_timeout_ms = 30000
 periods = ["1m", "5m", "1d"]
 
 # M8 cycle 指标文件（进程累计 cycle/超时计数 + 最近一次超时详情，schema=1）；
@@ -37,6 +42,11 @@ keep_klines_days = 365
 
 [psql]
 dsn = "postgres://postgres:postgres@localhost:5432/stock_a_spider"
+# 连接池获取连接超时（毫秒），默认 5000；必须 > 0。
+acquire_timeout_ms = 5000
+# 每连接 statement_timeout（毫秒），默认 10000；必须 > 0。
+statement_timeout_ms = 10000
+# psql 节（含池/语句超时）属结构性参数：变更需重启，热更新保留旧值。
 
 [shm]
 # 统一帧发布到本地 SHM（/dev/shm/trade-cn/trade-cn-{quote,tick,bar}.shm）。
