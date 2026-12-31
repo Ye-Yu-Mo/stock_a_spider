@@ -1,6 +1,6 @@
 ---
-sha: 9ec06c90ffc7c2986d3dd6834a7462a1e74066e2
-status: planned
+sha: 3af54d4423e886f83b7919b071c31079e7397795
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -60,12 +60,12 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] price=0 / 负数 / NaN / None 样本不建 bar、不改已有 bar、不 rollover、不 panic。
-- [ ] pipeline 零价标的 `stats.stale+=1`，无 quote/tick/bar 帧、无 PG 行、不推进 serial/volume；同轮有效标的照常；全零价周期 `quotes==0`。
-- [ ] 零价样本后有效样本正常建/收 bar，数值不含 0 污染。
-- [ ] `LAST_MISSING` 对 price 缺失/非有限/≤0 置位，有效正价不置位。
-- [ ] 停牌 `parse_f64` 既有测试全绿；日期 stale 语义不变；`CycleStats` 字段不变；`git diff` 仅影响文件；编辑来源合规（§6.15）。
-- [ ] 回归命令 exit 0（含 PG 测试本地实跑证据）；`scope_check(M18)` PASS；不 push。
+- [x] price=0 / 负数 / NaN / None 样本不建 bar、不改已有 bar、不 rollover、不 panic。
+- [x] pipeline 零价标的 `stats.stale+=1`，无 quote/tick/bar 帧、无 PG 行、不推进 serial/volume；同轮有效标的照常；全零价周期 `quotes==0`。
+- [x] 零价样本后有效样本正常建/收 bar，数值不含 0 污染。
+- [x] `LAST_MISSING` 对 price 缺失/非有限/≤0 置位，有效正价不置位。
+- [x] 停牌 `parse_f64` 既有测试全绿；日期 stale 语义不变；`CycleStats` 字段不变；`git diff` 仅影响文件；编辑来源合规（§6.15）。
+- [x] 回归命令 exit 0（含 PG 测试本地实跑证据）；`scope_check(M18)` PASS；不 push。
 
 - **测试命令**: `cargo test -p stock_a_spider --locked --test price_guard`
 - **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets && TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test pipeline_price_validation --test pipeline_integration -- --ignored --test-threads=1`
@@ -87,3 +87,10 @@ evidence_run(command="<回归命令>", milestone="M18")
 ## 6. 提交与交付
 
 - lane 内 `commit_request(repo="stock_a_spider", message="fix(M18): P1 #3 price≤0 按 stale 跳过（pipeline 校验 + aggregator 防御 + LAST_MISSING 口径）；零价不建/不改 bar、不发帧、不写 PG（TDD；evidence）", files=[...])` → data-main 批准 → `commit` → main `lane_merge`（不 push）。
+
+## 验收记录
+
+- 2026-12-31T19:53:52.635Z **通过** by plan — head 3af54d44 (dirty)
+  - 依据: LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_NET_OFFLINE=true; cargo test -p stock_a_spider --locked --lib empty_or_dash_price_parses_as_zero (exit 0)
+  - 说明: plan 验收（Linus 完整版 + 马列毛方法论）：【品味评分】🟢 好品味；【致命问题】无；【改进方向】无阻塞（可选：有效价谓词在 pipeline/kline/publisher 三处各写一次，如后续出现第 4 处再收敛到公共函数——非本 M 返工项）。P1 #3 根因：parse_f64 空/`-`→0.0（停牌语义保留）且 pipeline 只判日期 stale，0 价进入 aggregator/发布器 → 0 价 bar / SHM last_e8=0 无标记。修法：src/pipeline.rs 无效价（缺失/非有限/≤0）并入日期 stale 跳过（stale+=1；不发帧、不喂 aggregator、不推 serial/volume/committed/done、不写 PG）；src/kline.rs feed 防御性忽略无效价样本（返回空、不建/不改 bar、不 rollover/不 panic）；src/publisher.rs build_quote LAST_MISSING 口径扩为缺失/非有限/≤0；不改 parse_f64/源解析/CycleStats 字段/帧结构。TDD：red E1/E2 exit 101 → green E3 price_guard 3 passed / E4 PG pipeline_price_validation 3 passed / E5 原样 scoped 回归 exit 0 → verify E6/E7/E8/E9 exit 0（pinned hash price_guard ce2eba19 / pipeline_price_validation 097b0b7c 一致；scope_check PASS）。影响核查：仅 lane 8 files（src/pipeline.rs、src/kline.rs、src/publisher.rs、tests/price_guard.rs、tests/pipeline_price_validation.rs、TODO-M18.md、docs/evidence/M18.jsonl、docs/milestones/M18/handoff.md）；不改 src/frame.rs/parse_f64/源解析/配置/迁移/生产/他仓；既有产出与 evidence/milestones 未改；不 push/不部署/不 ssh。
+

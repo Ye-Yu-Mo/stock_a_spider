@@ -404,7 +404,7 @@ fn build_quote(canonical: &str, quote: &Quote, snapshot: Option<&QuoteSnapshot>)
     let ask_e8 = asks.first().map_or(0, |level| level.price_e8);
     let ask_qty = asks.first().map_or(0, |level| level.volume);
     let mut flags = 0u32;
-    if quote.price.filter(|v| v.is_finite()).is_none() {
+    if quote.price.filter(|v| v.is_finite() && *v > 0.0).is_none() {
         flags |= frame::payload_flags::LAST_MISSING;
     }
     if quote.ts.is_none() {
