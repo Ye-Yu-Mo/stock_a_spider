@@ -1,8 +1,8 @@
 # stock_a_spider
 
-> **last_verified: 2027-01-01（代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `PLAN.md` 状态；本块 main 侧按 M21 HEAD-agnostic 口径同步）**
+> **last_verified: 2027-01-01（代码基线 `813de0a`（M18 修复；merge `67437b7`）；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` 状态；本块 main 侧按 M23 口径同步）**
 >
-> - **计划/状态真源**：`PLAN.md` v0.21 —— M1–M8、M11–M13 已验收/提交；M10 planned（`klines` TW 1m P2 只读规划 v4）；M12 = R-CON-01 权益契约；M13 = G18 SUPERSEDED 标注；M14 = docs-only 文档真源盘点（第一轮）；M15 = docs 真源收口；M16–M20 = 代码自审 P0/P1 修复（TDD；M16 SHM epoch 已合入，其余按 PLAN 状态）；M21 = 文档基准 HEAD-agnostic 小修；M22 = 权益新表 schema 命名校正（docs-only）。里程碑状态以 `mpt-workflow status` / PLAN/TODO 为准；下方章节为部署/配置/历史说明。
+> - **计划/状态真源**：`PLAN.md` v0.22 —— M1–M8、M11–M13 已验收/提交；M10 planned（`klines` TW 1m P2 只读规划 v4）；M12 = R-CON-01 权益契约；M13 = G18 SUPERSEDED 标注；M14 = docs-only 文档真源盘点（第一轮）；M15 = docs 真源收口；M16–M20 = 代码自审 P0/P1 修复（TDD；已提交/合并，最新改码 813de0a / merge 67437b7）；M21 = 文档基准 HEAD-agnostic 小修；M22 = 权益新表 schema 命名校正（docs-only）；M23 = 代码基线校正（docs-only）。里程碑状态以 `mpt-workflow status` / PLAN/TODO 为准；下方章节为部署/配置/历史说明。
 > - **权益 DDL/契约（权威）**：`market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31 已建空表））与 `market_data/docs/equity-read-interface-20261230.md`；旧表 `public.equity_daily`（database `stock_a_spider`）冻结只读、不 ALTER。
 > - **SUPERSEDED 历史草案（禁止执行）**：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql`、`docs/sql/0003_equity_daily_env_rollback.sql`（G18，2026-12-31；仅历史/口径参考；SQL 含 fail-closed `RAISE EXCEPTION` 安全门，误执行即中止；不进 `migrations/`）。
 > - **文档索引与真源表**：`docs/index.md`（M15：主题 → 权威文档 → last_verified → owner + 文档规则）；真源盘点 `docs/truth-inventory-20261231.md`（第一轮：file → last_verified → 状态 → 权威指针）；关键文档 `docs/a-online-frame-contract.md`（Track C 统一帧 schema=1 契约）、`docs/a-online-client.md`、`docs/a-online-recording.md`、`docs/klines-tw-1m-index.md`（M10 只读规划 v4；**生产状态待 ops 只读确认**）。文档入口 = `docs/index.md` + 本块 + `PLAN.md`。
