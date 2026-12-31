@@ -228,7 +228,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M13 | G18 SUPERSEDED 标注 0003 equity DDL 草案（docs-only） | 旧 S1/0003 ALTER 草案作废、指向 market_data 方案 A 新表 `equity_daily_env` DDL；防误执行安全门；文档/工作区收口 |
 | M14 | README/归档文档真源盘点第一轮（docs-only，item 242） | README 顶部 `last_verified` 块与真源指针；`docs/truth-inventory-20261231.md` 清单（状态/权威指针；生产状态待 ops 只读确认）；不改代码/测试/schema |
 | M15 | docs 真源收口（docs-only，item 280） | 新增 `docs/index.md` 文档索引唯一真源（真源表 + 文档规则）；权威/现行文档头部 `last_verified: 2026-12-31`；historical 文档头部状态行；`docs/truth-inventory-20261231.md` 增补；不改代码/测试/schema/DDL |
-| M16 | P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD；audit item 309） | epoch 变更清环（write_count/dropped=0、槽清零）+ 旧 reader Stale / reopen 清 cursor 契约；修重启/热切换后 `read_since(0, SymbolId(1))` 丢新帧 |
+| M16 | P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD；audit item 309） | epoch 变更清环（write_count/dropped=0、槽清零）+ 旧 reader Stale / reopen 清 cursor 契约；修重启/热切换后 `read_since(0, SymbolId(1))` 丢新帧（**已提交/已合并 e8a6a682**，approval ap-mybwm7w9-558584；post-merge E19/E20 exit 0） |
 | M17 | P1 #2 `finalize_day` 误收 W1/Month1 bar（TDD；audit item 309） | 只 finalize 归属当日的 M1–M60/D1；W1/Month1 走 rollover/`finalize_all`；日关闭标记不丢；周一 finalize 不含 W1 |
 | M18 | P1 #3 price≤0 行情污染 bar/SHM（TDD；audit item 309） | pipeline 对 price 缺失/非有限/≤0 按 stale 跳过（无帧无 PG 无 bar）；aggregator 防御；`LAST_MISSING` 口径含 ≤0；停牌 0 价不建/不改 bar |
 | M19 | P1 #4 Close 分支/PgPool 无超时可永久阻塞主循环（TDD；audit item 309） | `run_close_step` 超时（warn/retry 不 mark）+ `close_task_timeout_ms`；`psql.acquire_timeout_ms/statement_timeout_ms`；never-returning stub 下循环继续推进 |
@@ -737,6 +737,7 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ### M16 — P0 #1 SHM writer epoch 重启/seq 复位丢新 epoch 帧（TDD）
 
+> **状态：已验收/已提交/已合并**（lane `stock_a_spider-M16-d0eac6` commit `af81515d`；merge commit `e8a6a682`；approval `ap-mybwm7w9-558584`；lane released；post-merge E19 回归 + E20 PG 12 passed exit 0；品味评分 🟢）。
 > 2027-01-01 · audit item 309（data-main 派发；用户 @everyone 代码自审）P0 #1。源码复核：`src/publisher.rs:163-168,299-304`（每 epoch `seqs` 清空、seq 从 1 起）
 > + `src/shm.rs:330-353`（几何匹配复用 ring、保留 write_count/槽内容）+ `src/shm.rs:668-684`（`read_since` 混扫旧+新帧，新 epoch seq≤旧 cursor/expected 被 `continue` 丢弃）。
 > **Linus 式方案（最少特例）**：epoch 变更即新 epoch 独占 ring——`ShmWriter::create` 复用分支写 `epoch+1` 且 `write_count=0/dropped=0` 并清零全部槽头（旧 epoch 帧不可见）；seq 仍每 epoch 从 1 起；
