@@ -1,12 +1,22 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> last_verified: 2027-01-01（v0.21；M22 权益新表 schema 命名校正（docs-only，OP-B 已建表 `public.equity_daily_env`）+ M21 文档基准 HEAD-agnostic 小修 + M16–M20 代码自审 P0/P1 修复立项；代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + 本文件 M1–M22 状态；生产/线上状态未验证的一律「待 ops 只读确认」）
+> last_verified: 2027-01-01（v0.22；M23 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；M16–M20 已合入）+ M22 权益新表 schema 命名校正（docs-only，OP-B 已建表 `public.equity_daily_env`）+ M21 文档基准 HEAD-agnostic 小修；代码基线 `813de0a`（M18 修复；merge `67437b7`）；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ 本文件 M1–M23 状态；生产/线上状态未验证的一律「待 ops 只读确认」）
 > 状态：**v0.19，2027-01-01**，`plan@stock_a_spider` 更新；**v0.19 / 新增 M16–M20（用户 @everyone 代码自审 item 309 的 P0/P1 缺陷修复；TDD lane；不 push/不部署）**——
 > 依据：data-main 2027-01-01 派单（audit item 309，只读审计确认缺陷；按源码复核 file:line）：**P0 #1** SHM writer epoch 重启/seq 复位丢新 epoch 帧（M16）；
 > **P1 #2** `finalize_day` 按 `bar.ts` 过滤把 W1/Month1 提前收口（M17）；**P1 #3** `parse_f64` 空/`-`→0.0 且 pipeline 不校验 price>0 污染 bar/SHM（M18）；
 > **P1 #4** Close 分支 finalize/retention 无超时 + PgPool 无 acquire/statement_timeout 可永久阻塞主循环（M19）；
 > **P1 #5** 东财第三源串行 N 次 HTTP 在 800ms 共享预算下必超时（M20）。每项一 M、一 TDD lane（red→green→verify→accept→commit_request→data-main 批准→本地 commit，不 push）；
 > **不做 P2**（audit P2 清单未随派单附原文，仅在 TODO 登记「不做」，另批）。
+> v0.22 / 新增 M23（docs-only 小修：代码基线校正为 `813de0a`；console-main 抽检 draw `20261231T223528Z-b03717` FAIL-1）——
+> audit FAIL-1：`README.md:3`、`PLAN.md:3`、`docs/index.md:3`（及 `docs/index.md` §0 规则 6）写「代码基线 `ebbd4c7`；其后仅 docs-only 提交」，
+> 但 `git log ebbd4c7..HEAD -- src tests Cargo.toml Cargo.lock` 实有 5 个代码里程碑合并（M16 `915224f`/`e8a6a68`、M17 `0663f6e`/`bea2351`、
+> M18 `813de0a`/`67437b7`、M19 `cddd904`/`3af54d4`、M20 `2a27ff9`/`92409ad`）；最新修改代码提交 = `813de0a`（M18 修复，merge `67437b7`）；
+> 其后 `31adab8`/`dda4e1b`/`edfd1d1` 为 docs-only，`git log --oneline 813de0a..HEAD -- src tests Cargo.toml Cargo.lock` 为空。
+> 本 M 统一口径：「代码基线 `813de0a`（M18 修复；merge `67437b7`）；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；
+> 校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` 状态」；
+> `docs/index.md` 第 3 行 + §0 规则 6 示例 + 索引表；`docs/truth-inventory-20261231.md` 增补；`README.md` 顶部块由 main 用 Edit 同步（plan ACL 不可写 README）；
+> `TODO-M23.md`；M21 历史原文保留不改；顺带登记 P2 观察项（M18 有效价谓词三处重复 → 后续可抽 `valid_price` helper，不实现）；
+> 不改代码/测试/schema/DDL、不动既有 evidence/handoff、不 ssh/不部署/不 push。
 > v0.21 / 新增 M22（docs-only 权益新表 schema 命名校正；item 365；OP-B 已建表）——
 > 事实（ops 回执 `op-mybx7hkf-7b8b27`，2026-12-31T18:54:48Z `exit 0`，`infra/docs/evidence/OPS.jsonl` 第 1961 条）：新表实际为
 > **`public.equity_daily_env`**（database `stock_a_spider` / schema `public`；14 列；PK `(trade_date, env_class, env_sub, market, account)`；
@@ -69,7 +79,8 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.21
+> 版本：v0.22
+> v0.22（2027-01-01）：新增 M23（docs-only 代码基线校正：M16–M20 合并后基线 `813de0a`（M18 修复；merge `67437b7`），校验 `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）；audit draw `20261231T223528Z-b03717` FAIL-1；M21 历史原文保留；README 由 main 同步）。
 > v0.21（2027-01-01）：新增 M22（docs-only schema 命名校正：权益新表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31 已建表）；item 365）。
 > v0.20（2027-01-01）：新增 M21（docs-only 文档基准 HEAD-agnostic 小修：`last_verified` 去 canonical HEAD 写死，改「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；audit item 341 FAIL-1）。
 > v0.19（2027-01-01）：新增 M16–M20（audit item 309 P0/P1 TDD 修复）；v0.18（2026-12-31）：新增 M15（docs 真源收口；`docs/index.md` 索引真源 + 权威文档头部 `last_verified: 2026-12-31` + historical 文档头部状态行；
@@ -244,6 +255,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M20 | P1 #5 东财第三源串行 N HTTP 在 800ms 预算内必超时（TDD；audit item 309） | 并发请求保持顺序 + 首错/缺失早退 abort；5 标的 × 200ms 延迟在 800ms 预算内完成（**已提交/已合并 92409ad7**，lane commit 2a27ff90 / approval ap-myby3id4-8f3a81；post-merge E11/E12 exit 0） |
 | M21 | 文档基准 HEAD-agnostic 小修（docs-only；audit item 341 FAIL-1） | `docs/index.md:3` 去写死 canonical HEAD `79b7118`；统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验 `git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；文档规则/索引/truth-inventory/PLAN 同步；`README.md` 由 main 同步；不改代码/测试 |
 | M22 | 权益新表 schema 命名校正：`public.equity_daily_env`（database `stock_a_spider`；docs-only；item 365） | OP-B `op-mybx7hkf-7b8b27`（2026-12-31T18:54:48Z exit 0）已建表；校正 `stock_a_spider.equity_daily_env` 误读为 `public.equity_daily_env`（database `stock_a_spider` / schema `public`：14 列 / PK (trade_date, env_class, env_sub, market, account) / 2 CHECK / 0 行；旧表 `public.equity_daily` 未动 218 行）；README（main Edit 同步）/truth-inventory/index/equity-daily-env-schema 头部/0003 SQL 注释/PLAN；不改代码/测试/DDL |
+| M23 | 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；docs-only；audit draw `20261231T223528Z-b03717` FAIL-1） | 修 M21/M22 陈旧基线「`ebbd4c7` 后仅 docs-only」：M16–M20 已合入（M16 `915224f`/`e8a6a68`、M17 `0663f6e`/`bea2351`、M18 `813de0a`/`67437b7`、M19 `cddd904`/`3af54d4`、M20 `2a27ff9`/`92409ad`），最新改码 `813de0a`，其后 `31adab8`/`dda4e1b`/`edfd1d1` docs-only，`git log --oneline 813de0a..HEAD -- src tests Cargo.toml Cargo.lock` 为空；README（main Edit 同步）/PLAN/index/truth-inventory 统一口径 + 校验命令；M21 历史原文保留；登记 P2 观察项（有效价谓词三处重复 → 抽 `valid_price` helper，不实现）；不改代码/测试 |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -847,6 +859,33 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
   `scope_check(M22)` PASS 且改动仅影响文件；只读 grep 自检 + `git diff --check` + 既有离线契约测试 exit 0；不 ssh/不部署/不 push。
 - 不做：不改代码/测试/配置/schema/DDL；不执行任何 SQL/ops；不动冻结 handoff 与既有 evidence 行；不重写 M13/M14/M21 历史正文；不删文件；不碰其它仓。
 
+> （2027-01-01 M23 注记：M16–M20 合并后基线更新为 `813de0a`（M18 修复；merge `67437b7`）；`ebbd4c7` 为 M21 当时事实，保留不改，见 § M23。）
+
+---
+
+### M23 — 代码基线校正为 `813de0a`（docs-only；audit draw `20261231T223528Z-b03717` FAIL-1）
+
+> 2027-01-01 · console-main 抽检 draw `20261231T223528Z-b03717` FAIL-1（低影响；data-main 派单）；docs-only，`tdd: false`。
+> **事实（git 只读复核）**：`git log --oneline ebbd4c7..HEAD -- src tests Cargo.toml Cargo.lock` 实有 5 个代码里程碑合并——
+> M16 `915224f`/`e8a6a68`、M17 `0663f6e`/`bea2351`、M18 `813de0a`/`67437b7`、M19 `cddd904`/`3af54d4`、M20 `2a27ff9`/`92409ad`；
+> 最新修改代码提交 = **`813de0a`**（M18 修复 `price≤0`，merge `67437b7`）；其后 `31adab8`/`dda4e1b`/`edfd1d1` 为 docs-only；
+> `git log --oneline 813de0a..HEAD -- src tests Cargo.toml Cargo.lock` 为空。
+> **问题**：`README.md:3`、`PLAN.md:3`、`docs/index.md:3` 与 `docs/index.md` §0 规则 6 仍写「代码基线 `ebbd4c7`；其后仅 docs-only 提交」，与事实不符。
+> **方案（Linus：消除陈旧基准 + 给可复跑校验）**：统一口径为
+> 「代码基线 `813de0a`（M18 修复；merge `67437b7`）；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；
+> 校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` 状态」；
+> M21 历史原文（审计记录）保留不改；按需加一句「M16–M20 合并后基线更新为 `813de0a`，见 M22/M23 注记」。
+
+- 交付物：`docs/index.md`（第 3 行/§0 规则 6 示例/真源表/变更记录）、`docs/truth-inventory-20261231.md`（头部/清单行/TODO-M23/变更记录）、
+  `PLAN.md`（v0.22 + M23 表行/节 + §5/§6/§7 + M22 一行注记 + P2 观察项注记）、`TODO-M23.md`、`docs/evidence/M23.jsonl`（`evidence_run`）；
+  `README.md` 顶部块由 main 用 Edit 同步（plan ACL 不可写；TODO-M23 §6 附精确替换文本）。
+- 验收：README/PLAN/docs/index 三处与 `docs/index.md` §0 规则 6 口径一致（含 `813de0a`、merge `67437b7`、
+  `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）、`PLAN.md` 状态）；
+  `git log --oneline 813de0a..HEAD -- src tests Cargo.toml Cargo.lock` 为空；`docs/index.md` 全部链接目标存在；
+  无 `src/**`/`tests/**`/`Cargo.*`/`config.toml.example`/`migrations/**`/`python/**`/`deploy/**`/`docs/milestones/**`/既有 `docs/evidence/*` 改动；
+  `scope_check(M23)` PASS 且改动仅影响文件；只读 grep 自检 + `git diff --check` exit 0（`evidence_run` 记录）；不 ssh/不部署/不 push。
+- 不做：不改代码/测试/配置/schema/DDL；不动冻结 handoff 与既有 evidence 行；不重写 M21 历史原文；不实现 `valid_price` helper 重构（仅 P2 登记）；不删文件；不碰其它仓。
+
 ---
 
 ## 5. 顺序与依赖
@@ -888,6 +927,10 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
     `public.equity_daily_env`（database `stock_a_spider` / schema `public`；14 列 / PK / 2 CHECK / 0 行；旧表 `public.equity_daily` 未动 218 行）；
     文档统一「database `stock_a_spider` / schema `public` / 表 `public.equity_daily_env`」；`README.md` 顶部块由 main 用 Edit 同步；
     不改代码/测试/DDL/配置、不 ssh/不部署/不 push。
+16. **M23（2027-01-01，audit draw `20261231T223528Z-b03717` FAIL-1）**：docs-only 代码基线校正——M16–M20 合并后基线更新为 `813de0a`
+    （M18 修复；merge `67437b7`），统一 README/`PLAN.md`/`docs/index.md` 口径 + §0 规则 6 示例 + 校验命令
+    （`git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock` 应为空）；M21 历史原文保留不改；`README.md` 顶部块由 main 用 Edit 同步；
+    不改代码/测试/DDL、不 ssh/不部署/不 push。
 
 ---
 
@@ -929,6 +972,12 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 11. **M22 权益命名（2027-01-01，item 365）**：OP-B `op-mybx7hkf-7b8b27` 已建表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`）；
     本仓文档统一命名口径；`README.md` 顶部块 plan ACL 不可写 → 由 main 用 Edit 同步（PLAN v0.21/M22、权益新表 `public.equity_daily_env`＋OP-B 已建表）；
     不涉及代码/DDL/部署。
+12. **M23 代码基线（2027-01-01，audit draw `20261231T223528Z-b03717` FAIL-1）**：M16–M20 合并后代码基线更新为 `813de0a`（M18 修复；merge `67437b7`）；
+    统一 README/`PLAN.md`/`docs/index.md` 口径 + `docs/index.md` §0 规则 6 示例 + 校验命令（`git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock` 应为空）；
+    M21 历史原文保留不改；`README.md` 顶部块 plan ACL 不可写 → 由 main 用 Edit 同步（精确替换文本见 `TODO-M23.md` §6）；不涉及代码/DDL/部署。
+13. **P2 观察项（2027-01-01，console-main 抽检 M18 观察；本轮不实现）**：M18 有效价谓词（price 缺失/非有限/≤0）在 `src/kline.rs` / `src/pipeline.rs` /
+    `src/publisher.rs` 三处各写一次（与 `TODO-M18.md` 验收记录的可选改进一致）；后续若出现第 4 处调用再抽公共 `valid_price` helper（避免为 3 处引入新抽象；
+    需另立 M 走 TDD，本轮不改代码）。另 audit P2 清单仍未随派单附原文，audit P2 项另批。
 ---
 
 ## 7. 变更记录
@@ -956,3 +1005,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.19 | 2027-01-01 | 新增 M16–M20（audit item 309 P0/P1，TDD lane）：M16 P0 #1 SHM epoch 清环/seq 复位（`src/shm.rs`）；M17 P1 #2 `finalize_day` 排除 W1/Month1（`src/kline.rs`）；M18 P1 #3 price≤0 校验（`src/pipeline.rs`/`kline.rs`/`publisher.rs`）；M19 P1 #4 close/pool 超时（`src/main.rs`/`db.rs`/`config.rs`/`pipeline.rs`）；M20 P1 #5 东财并发早退（`src/source/eastmoney.rs`）；`TODO-M16..M20.md`；P2 不做仅登记 |
 | v0.20 | 2027-01-01 | 新增 M21（docs-only；audit item 341 FAIL-1）：文档基准 HEAD-agnostic 小修——`docs/index.md`/`PLAN.md` 的 `last_verified` 去 canonical HEAD `79b7118` 写死，统一「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；文档规则/索引/truth-inventory 同步；`README.md` 顶部块由 main 同步；`TODO-M21.md`；不改代码/测试/schema/DDL/不 push |
 | v0.21 | 2027-01-01 | 新增 M22（docs-only；item 365）：OP-B `op-mybx7hkf-7b8b27`（2026-12-31T18:54:48Z exit 0）已建表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；14 列 / PK / 2 CHECK / 0 行；旧表 218 行未动）；校正 `stock_a_spider.equity_daily_env` 误读，统一「database `stock_a_spider` / schema `public` / 表 `public.equity_daily_env`」；truth-inventory/index/equity-daily-env-schema 头部/0003 SQL 注释/PLAN 同步；`README.md` 由 main 同步；`TODO-M22.md`；不改代码/测试/DDL/不 push |
+| v0.22 | 2027-01-01 | 新增 M23（docs-only；audit draw `20261231T223528Z-b03717` FAIL-1）：代码基线校正为 `813de0a`（M18 修复；merge `67437b7`）——`git log ebbd4c7..HEAD -- src tests Cargo.toml Cargo.lock` 实有 M16–M20 五个代码里程碑合并，最新改码 `813de0a`，其后 `31adab8`/`dda4e1b`/`edfd1d1` docs-only；统一 README/PLAN/`docs/index.md` 口径 + §0 规则 6 示例 + 校验（`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` 状态）；M21 历史原文保留；登记 P2 观察项（有效价谓词三处重复 → 抽 `valid_price` helper，不实现）；`README.md` 由 main 同步；`TODO-M23.md`；不改代码/测试/DDL/不 push |

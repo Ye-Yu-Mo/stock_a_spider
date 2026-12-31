@@ -1,6 +1,6 @@
 # stock_a_spider 文档真源索引（Truth-Source Index）
 
-> **last_verified: 2027-01-01**（代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M22 状态；M22 权益新表命名校正 `public.equity_daily_env`（database `stock_a_spider`；OP-B 已建表）+ 索引同步；M21 小修：去写死 canonical HEAD + 索引核对：全部链接目标存在；本页只核对文档路径/状态，不改各文档正文语义） · owner: `plan@stock_a_spider`
+> **last_verified: 2027-01-01**（代码基线 `813de0a`（M18 修复；merge `67437b7`）；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` M1–M23 状态；M23 代码基线校正（M16–M20 已合入，audit draw `20261231T223528Z-b03717` FAIL-1）+ 索引同步；M22 权益新表命名校正 `public.equity_daily_env`（database `stock_a_spider`；OP-B 已建表）+ 索引同步；M21 小修：去写死 canonical HEAD + 索引核对：全部链接目标存在；本页只核对文档路径/状态，不改各文档正文语义） · owner: `plan@stock_a_spider`
 > 本页是 `stock_a_spider` 仓的**文档索引唯一真源**（主题 → 权威文档 → `last_verified` → owner）；新增/修改权威文档必须同步本页。
 > 事实优先级：**代码 / git / 线上实测 > 本页与各权威文档**；生产/线上事实本仓未验证的一律标「待 ops 只读确认」，不得写成已验证事实。
 
@@ -11,7 +11,7 @@
 3. **handoff 冻结证据**：`docs/milestones/<M>/handoff.md`（TDD red 冻结测试文件 sha256；mpt 工具生成，**不手改、不改写**）。
 4. **evidence 机器写入**：`docs/evidence/M<M>.jsonl` 仅由 `evidence_run` 追加（**不手写、不改历史行**）。
 5. **历史归档口径**：历史设计/验收/盘点文档是**历史与审计记录**（保留原文，不按当前实现重新验证）；被替代的旧方案原位文首标 SUPERSEDED → 现行真源；已验收/提交的 `TODO-M*.md` 只在索引标 historical，不逐个改；**不删历史/审计记录、不物理搬家**（保留 git history 引用与 evidence 路径），本仓不建 `docs/archive/`。
-6. **`last_verified`**：新增/修改权威文档头部必须带 `last_verified: YYYY-MM-DD`（**实际核实日期，不编造**）；仅索引核对、不改正文时，索引日期为核对日，文档自身内容日期保留；口径必须 **HEAD-agnostic**：写**代码基线** SHA + 「其后仅 docs-only 提交，HEAD 以 `git log -1` 为准」+ 校验方式（`git rev-parse HEAD` 与 `PLAN.md` 状态），**不写死 canonical HEAD**。
+6. **`last_verified`**：新增/修改权威文档头部必须带 `last_verified: YYYY-MM-DD`（**实际核实日期，不编造**）；仅索引核对、不改正文时，索引日期为核对日，文档自身内容日期保留；口径必须 **HEAD-agnostic**：写**代码基线** SHA（示例：`813de0a`（M18 修复；merge `67437b7`））+ 「其后仅 docs-only 提交，HEAD 以 `git log -1` 为准」+ 校验方式（`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` 状态），**不写死 canonical HEAD**；M16–M20 合并后基线更新为 `813de0a`，见 M22/M23 注记（M21 历史原文写 `ebbd4c7` 为当时事实，保留不改）。
 7. **只改真源，不新增平行文档**：同一主题先改权威文档并同步本页；新增文档必须在本页登记 owner/状态。
 8. **过时文档**：标 `SUPERSEDED` 并指向现行真源；禁止执行/不得引用为事实。
 9. **源码/配置编辑硬规则**（根 `CLAUDE.md` §6.15）：只用 Claude Code `Edit` / `apply_patch` / 可审查补丁；禁止 `sed -i`/`awk`/python heredoc/重定向回写；提交前查 `git diff`。
@@ -20,10 +20,10 @@
 
 | 主题 | 权威文档 | last_verified | owner | 状态 / 说明 |
 |---|---|---|---|---|
-| 仓库总览 / 职责 / 配置 / 部署入口 | [`README.md`](../README.md) | 2026-12-31（M14 加顶部 `last_verified` 块；M15 索引核对；M21 头部由 main 同步 HEAD-agnostic；M22 权益新表命名校正由 main 同步） | plan@stock_a_spider | current；线上部署/运行状态**待 ops 只读确认** |
-| 里程碑状态 / 路线 / 变更记录（唯一真源） | [`PLAN.md`](../PLAN.md) | 2027-01-01（v0.21，M22 schema 命名校正（docs-only）；v0.20 M21 HEAD-agnostic 小修；v0.19 M16–M20 立项） | plan@stock_a_spider | current；状态以 `mpt-workflow status` 为准 |
-| 文档索引 / 规则（唯一真源，本页） | [`docs/index.md`](index.md) | 2027-01-01（M22 权益新表命名/OP-B 建表回执同步；M21 HEAD-agnostic 对齐 + 索引同步；M15 新建） | plan@stock_a_spider | current |
-| 文档真源盘点（第一轮） | [`docs/truth-inventory-20261231.md`](truth-inventory-20261231.md) | 2027-01-01（M22 权益命名/OP-B 建表回执增补；M21 增补 README/PLAN/docs/index 口径） | plan@stock_a_spider | current；file → last_verified → 状态 → 权威指针；生产状态「待 ops 只读确认」（OP-B 建表回执除外） |
+| 仓库总览 / 职责 / 配置 / 部署入口 | [`README.md`](../README.md) | 2026-12-31（M14 加顶部 `last_verified` 块；M15 索引核对；M21 头部由 main 同步 HEAD-agnostic；M22 权益新表命名校正由 main 同步；M23 代码基线校正 `813de0a` 由 main 同步） | plan@stock_a_spider | current；线上部署/运行状态**待 ops 只读确认** |
+| 里程碑状态 / 路线 / 变更记录（唯一真源） | [`PLAN.md`](../PLAN.md) | 2027-01-01（v0.22，M23 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`）；v0.21 M22 schema 命名校正（docs-only）；v0.20 M21 HEAD-agnostic 小修；v0.19 M16–M20 立项） | plan@stock_a_spider | current；状态以 `mpt-workflow status` 为准 |
+| 文档索引 / 规则（唯一真源，本页） | [`docs/index.md`](index.md) | 2027-01-01（M23 代码基线校正 `813de0a` + §0 规则 6 示例 + 索引同步；M22 权益新表命名/OP-B 建表回执同步；M21 HEAD-agnostic 对齐 + 索引同步；M15 新建） | plan@stock_a_spider | current |
+| 文档真源盘点（第一轮） | [`docs/truth-inventory-20261231.md`](truth-inventory-20261231.md) | 2027-01-01（M23 代码基线校正 `813de0a` 增补；M22 权益命名/OP-B 建表回执增补；M21 增补 README/PLAN/docs/index 口径） | plan@stock_a_spider | current；file → last_verified → 状态 → 权威指针；生产状态「待 ops 只读确认」（OP-B 建表回执除外） |
 | Track C 统一帧 wire 契约（schema=1；kind 6/7/8） | [`docs/a-online-frame-contract.md`](a-online-frame-contract.md) | 2026-12-31（M15 头部标注；正文 2026-12-15 签核） | plan@stock_a_spider | current；kind/schema 唯一登记在 `quant-core` `qc-dist`；实现 `src/frame.rs` |
 | 统一帧 / 本地 SHM 客户端用法（Rust / Python） | [`docs/a-online-client.md`](a-online-client.md) | 2026-12-31（M15 头部标注；M5） | plan@stock_a_spider | current；实现 `src/{frame,shm,symbol_table}.rs`、`python/trade_cn_shm.py` |
 | Track C 设计 / 签核（内网单源 + SHM + 录制） | [`docs/a-online-track-c.md`](a-online-track-c.md) | 2026-12-31（M15 头部标注；M4） | plan@stock_a_spider | current；§10/§11 为接口实现状态记录 |
@@ -31,7 +31,7 @@
 | `klines` TW 1m 索引规划（M10 v4，planned）+ TW 1m `pg_retention` 核实 | [`docs/klines-tw-1m-index.md`](klines-tw-1m-index.md) | 2026-12-31（M15 头部标注；正文 2026-12-24 v4） | plan@stock_a_spider | current / planned（只读规划，未改 schema）；索引/retention 生产状态**待 ops 只读确认** |
 | 索引 DDL 草案（ACTIVE DRAFT） | [`docs/sql/0002_klines_tw_1m_idx.sql`](sql/0002_klines_tw_1m_idx.sql) / [`_rollback.sql`](sql/0002_klines_tw_1m_idx_rollback.sql) | 2026-12-31（M15 索引核对；内容 2026-12-24 v4） | plan@stock_a_spider | ACTIVE DRAFT；待 ops@infra 低峰 `ops_request → 批准 → ops_apply`；本轮未执行；不进 `migrations/` |
 | 权益 DDL / 读契约（跨仓权威；方案 A 新表 `public.equity_daily_env`——database `stock_a_spider` / schema `public`） | [`market_data/docs/equity-env-schema-20261230.md` §2](../../market_data/docs/equity-env-schema-20261230.md) + [`equity-read-interface-20261230.md`](../../market_data/docs/equity-read-interface-20261230.md) | 2027-01-01（M22 命名/OP-B 建表回执同步；源属 market_data；跨仓链接） | plan@market_data / main@data | 跨仓权威；旧表 `public.equity_daily` 冻结只读、不 ALTER；OP-B `op-mybx7hkf-7b8b27`（2026-12-31T18:54:48Z exit 0）已建空表 `public.equity_daily_env`（14 列 / PK (trade_date, env_class, env_sub, market, account) / 2 CHECK / 0 行；旧表未动 218 行）；切写/writer 未部署（待 ops） |
-| 当前里程碑契约 / 验收记录（M22 docs-only；M16–M20 TDD；M21 docs-only） | [`TODO-M22.md`](../TODO-M22.md)、[`TODO-M21.md`](../TODO-M21.md)、[`TODO-M16.md`](../TODO-M16.md) … [`TODO-M20.md`](../TODO-M20.md) | 2027-01-01（M22 本轮 docs-only） | plan@stock_a_spider | current；状态以 `mpt-workflow status` 为准 |
+| 当前里程碑契约 / 验收记录（M23 docs-only 代码基线校正；M22 docs-only；M16–M20 TDD；M21 docs-only） | [`TODO-M23.md`](../TODO-M23.md)、[`TODO-M22.md`](../TODO-M22.md)、[`TODO-M21.md`](../TODO-M21.md)、[`TODO-M16.md`](../TODO-M16.md) … [`TODO-M20.md`](../TODO-M20.md) | 2027-01-01（M23 本轮 docs-only） | plan@stock_a_spider | current；状态以 `mpt-workflow status` 为准 |
 | 当前规划中里程碑（M10，planned） | [`TODO-M10.md`](../TODO-M10.md) | 2026-12-31（M15 索引核对；内容 2026-12-24） | plan@stock_a_spider | planned / current（待 ops 执行/核实） |
 | 版本历史 | [`CHANGELOG.md`](../CHANGELOG.md) | 2026-12-31（M15 索引核对；当前版本 `0.7.0`） | plan@stock_a_spider | current |
 | TDD handoff 冻结证据 | [`docs/milestones/`](milestones/)（M5–M8、M12） | — | mpt tools | 机器生成，**不手改** |
@@ -59,3 +59,4 @@
 - 2026-12-31：M15 新建本页（docs-only；item 280）——一页真源表 + 文档规则段；权威/现行文档头部加 `last_verified: 2026-12-31`；historical 文档头部加状态行；`docs/truth-inventory-20261231.md` 增补；不改代码/测试/schema/DDL，不删不搬文件，不 ssh/不部署/不 push。
 - 2027-01-01：M21（docs-only；audit item 341 FAIL-1）——第 3 行与文档规则去写死 canonical HEAD `79b7118`，改 HEAD-agnostic（代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态）；索引表同步 README/PLAN/本页/truth-inventory/M16–M21 TODO；不改代码/测试/schema/DDL，不动冻结 handoff/evidence，不 ssh/不部署/不 push。
 - 2027-01-01：M22（docs-only；item 365）——权益新表 schema 命名校正：OP-B `op-mybx7hkf-7b8b27`（2026-12-31T18:54:48Z exit 0）已在 database `stock_a_spider` / schema `public` 建空表 `public.equity_daily_env`（14 列 / PK / 2 CHECK / 0 行；旧表 `public.equity_daily` 未动 218 行）；索引表同步 README/PLAN/本页/truth-inventory/SUPERSEDED 表与待 ops 清单（`stock_a_spider.equity_daily_env` → `public.equity_daily_env`（database `stock_a_spider`））；不改代码/测试/DDL，不动冻结 handoff/evidence，不 ssh/不部署/不 push。
+- 2027-01-01：M23（docs-only；audit draw `20261231T223528Z-b03717` FAIL-1）——代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；M16–M20 已合入；`git log --oneline 813de0a..HEAD -- src tests Cargo.toml Cargo.lock` 为空）；第 3 行与 §0 规则 6 加示例 + 校验命令（`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` 状态）；索引表同步 README/PLAN/本页/truth-inventory/`TODO-M23.md`；M21 历史原文保留不改；`README.md` 由 main 用 Edit 同步；不改代码/测试/DDL，不动冻结 handoff/evidence，不 ssh/不部署/不 push。
