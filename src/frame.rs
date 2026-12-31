@@ -493,7 +493,7 @@ pub fn canonical_symbol(code: &str) -> Result<String, FrameError> {
     validate_code(code)?;
     let prefix = match code.as_bytes()[0] {
         b'5' | b'6' => "SSE",
-        b'0' | b'1' | b'2' | b'3' => "SZSE",
+        b'0'..=b'3' => "SZSE",
         _ => {
             return Err(FrameError::new(
                 "bad_symbol",
@@ -561,7 +561,7 @@ pub fn parse_canonical_symbol(symbol: &str) -> Result<ParsedSymbol, FrameError> 
     validate_code(code)?;
     let expected = match code.as_bytes()[0] {
         b'5' | b'6' => 3u32,
-        b'0' | b'1' | b'2' | b'3' => 4u32,
+        b'0'..=b'3' => 4u32,
         _ => {
             return Err(FrameError::new(
                 "bad_symbol",

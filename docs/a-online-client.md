@@ -128,8 +128,10 @@ assert!(matches!(status, WriteStatus::Written { write_count: 1 }));
 writer.sync().unwrap();
 ```
 
-- `ShmWriter::create`：既有几何匹配 → 保留槽内容/`write_count`、normalise 奇数 seqlock、
-  `epoch+1` 原地写；不匹配/损坏 → 临时文件 + rename 原子重建（epoch 仍 +1）。
+- `ShmWriter::create`：既有几何匹配 → `epoch+1` 原地写新 header（`write_count`/`dropped`
+  归零、`symbols_sha` 保留旧值），再清零全部 `slot_count` 个槽头 16B（seqlock/len/crc=0）；
+  旧 epoch 帧不再保留（新 epoch 独占 ring）。不匹配/损坏 → 临时文件 + rename 原子重建
+  （`epoch` 仍 +1、计数 0）。
 - `write_frame`：`len > slot_size` 丢弃并 `dropped += 1`；否则 seqlock 奇 → 写 len/crc/frame
   （剩余补 0）→ 偶，槽索引取写前 `write_count % slot_count`，随后 `write_count += 1`。
 
@@ -162,8 +164,10 @@ let _ = reader.read_since(0, topic).unwrap();
   不静默返回坏数据。
 - `ShmReader::open` 校验 magic/version/kind/`header_len`/geometry/文件长度，不满足直接报错；
   更高 version 拒绝。
-- **epoch 变化**：writer 重启后 `epoch+1`；旧 reader 的任何数据读取返回
-  `ShmError::Stale { opened, current }`，调用方应丢弃本地 seq 状态并重新 `open`。
+- **epoch 变化**：writer 重启（或 `shm.enabled` 热切换重新开启）后 `epoch+1` 且清环；
+  `seq` 是 epoch 作用域（每 epoch 每流从 1 起，cursor 仅在同一 epoch 内有效）。
+  旧 reader 的任何数据读取返回 `ShmError::Stale { opened, current }`，调用方应重新 `open`
+  并把本地 seq cursor 清零（`read_since(0, ..)`），不得沿用旧 epoch 的 cursor。
 - `read_since(seq, StreamKey::Topic(..))` 只匹配 `symbol_id=0` 且 `payload.symbol` 等于 topic
   后缀的帧；interned `SymbolId(id)` 不会混入 fallback 帧。
 - 保留窗口帧按写入时间从旧到新；环绕后仅保留最后 `slot_count` 帧，更早的通过 `lost` 报告。
@@ -224,7 +228,8 @@ python3 python/trade_cn_shm.py --tail /dev/shm/trade-cn quote
 3. 增量消费按 `StreamKey` 分桶：interned 符号用 `SymbolId(id)`；`symbol_id=0` 用
    `Topic("<kind>/<canonical>")`。`lost` 只报告缺口、不补 0；seq 非单调（duplicate/backwards）
    丢弃并计数（可复用 Rust `SeqTracker`）。
-4. `ShmError::Stale` → 重新 `open` 并清空 `last_seq`；`Unstable` → 重试当前读取；
+4. `ShmError::Stale` → 重新 `open`、清空 `last_seq`（cursor 置 0）后 `read_since(0, ..)`；
+   `Unstable` → 重试当前读取；
    `BadCrc`/坏帧 → 记录并跳过/告警，不静默读取。
 5. 符号表未命中时可按 `payload.symbol` 键控并计数 fallback（`symbol_id=0` 不分配）；
    新标的由 writer 在启动/热更新 watchlist 时 append 到 `trade-cn-symbols.json` 并更新

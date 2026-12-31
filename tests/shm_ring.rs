@@ -104,6 +104,13 @@ fn slot_offset(index: u32, slot_size: u32) -> u64 {
     shm::HEADER_LEN as u64 + u64::from(index) * (shm::SLOT_HEADER_LEN as u64 + u64::from(slot_size))
 }
 
+/// Raw 16-byte slot header (seqlock u64 + len u32 + crc32c u32) from disk.
+fn slot_header_bytes(path: &Path, index: u32, slot_size: u32) -> [u8; 16] {
+    let raw = fs::read(path).unwrap();
+    let offset = slot_offset(index, slot_size) as usize;
+    raw[offset..offset + 16].try_into().unwrap()
+}
+
 #[test]
 fn layout_constants_and_header_vector_match_market_shm_v1() {
     let vectors = fixture();
@@ -564,24 +571,57 @@ fn fallback_symbol_id_zero_buckets_by_payload_symbol_and_topic_key() {
 }
 
 #[test]
-fn epoch_restart_keeps_slots_and_marks_old_reader_stale() {
+fn epoch_restart_resets_ring_and_marks_old_reader_stale() {
     let root = TempRoot::new("epoch");
     let frame_one = simple_quote_frame(1, 1, "SSE:560010", 1_000_000_000);
     let frame_two = simple_quote_frame(1, 2, "SSE:560010", 1_010_000_000);
+    let frame_new = simple_quote_frame(1, 1, "SSE:560010", 1_020_000_000);
+    let path = root.path().join("trade-cn-quote.shm");
 
     let mut writer = ShmWriter::create(root.path(), Kind::Quote, 8, 512).unwrap();
+    let symbols_sha = 0x1122_3344_5566_7788u64;
+    writer.set_symbols_sha(symbols_sha).unwrap();
     writer.write_frame(&frame_one).unwrap();
     writer.write_frame(&frame_two).unwrap();
+    assert_eq!(
+        writer.write_frame(&vec![0u8; 600]).unwrap(),
+        WriteStatus::Dropped {
+            len: 600,
+            slot_size: 512
+        }
+    );
     writer.sync().unwrap();
-    let epoch_one = writer.epoch();
-    assert_eq!(epoch_one, 1);
+    assert_eq!(writer.epoch(), 1);
+    assert_eq!(writer.write_count(), 2);
+    assert_eq!(writer.dropped(), 1);
     let old_reader = ShmReader::open(root.path(), Kind::Quote).unwrap();
     assert_eq!(old_reader.epoch().unwrap(), 1);
+    match old_reader.read_since(0, StreamKey::SymbolId(1)).unwrap() {
+        ReadOutcome::Frames(frames) => assert_eq!(frames.len(), 2),
+        other => panic!("expected 2 old epoch frames, got {other:?}"),
+    }
 
-    // Same geometry restart: slots/write_count preserved, epoch + 1 in place.
+    // Same geometry restart: epoch+1 owns a CLEARED ring (counters 0, every
+    // slot header zeroed, symbols_sha preserved); old epoch frames vanish.
     let mut writer = ShmWriter::create(root.path(), Kind::Quote, 8, 512).unwrap();
     assert_eq!(writer.epoch(), 2);
-    assert_eq!(writer.write_count(), 2);
+    assert_eq!(writer.write_count(), 0);
+    assert_eq!(writer.dropped(), 0);
+    let header = old_reader.header().unwrap();
+    assert_eq!(header.epoch, 2);
+    assert_eq!(header.write_count, 0);
+    assert_eq!(header.dropped, 0);
+    assert_eq!(
+        header.symbols_sha, symbols_sha,
+        "symbols_sha preserved across restart"
+    );
+    for index in 0..8 {
+        assert_eq!(
+            slot_header_bytes(&path, index, 512),
+            [0u8; 16],
+            "slot {index} header cleared on restart"
+        );
+    }
     let stale = old_reader.latest(1).unwrap_err();
     assert!(
         matches!(
@@ -591,54 +631,104 @@ fn epoch_restart_keeps_slots_and_marks_old_reader_stale() {
                 current: 2
             }
         ),
-        "got {stale:?}"
+        "latest stale: got {stale:?}"
+    );
+    let stale = old_reader.latest_by_symbol("SSE:560010").unwrap_err();
+    assert!(
+        matches!(
+            stale,
+            ShmError::Stale {
+                opened: 1,
+                current: 2
+            }
+        ),
+        "latest_by_symbol stale: got {stale:?}"
+    );
+    let stale = old_reader.retained_frames().unwrap_err();
+    assert!(
+        matches!(
+            stale,
+            ShmError::Stale {
+                opened: 1,
+                current: 2
+            }
+        ),
+        "retained_frames stale: got {stale:?}"
     );
     let stale = old_reader
         .read_since(0, StreamKey::SymbolId(1))
         .unwrap_err();
-    assert!(matches!(
-        stale,
-        ShmError::Stale {
-            opened: 1,
-            current: 2
-        }
-    ));
+    assert!(
+        matches!(
+            stale,
+            ShmError::Stale {
+                opened: 1,
+                current: 2
+            }
+        ),
+        "read_since(0) stale: got {stale:?}"
+    );
+    let stale = old_reader
+        .read_since(1, StreamKey::SymbolId(1))
+        .unwrap_err();
+    assert!(
+        matches!(
+            stale,
+            ShmError::Stale {
+                opened: 1,
+                current: 2
+            }
+        ),
+        "read_since(1) stale: got {stale:?}"
+    );
 
     let new_reader = ShmReader::open(root.path(), Kind::Quote).unwrap();
     assert_eq!(new_reader.epoch().unwrap(), 2);
-    assert_eq!(new_reader.write_count().unwrap(), 2);
-    let retained = new_reader.retained_frames().unwrap();
-    assert_eq!(
-        retained
-            .iter()
-            .map(|frame| frame.header.seq)
-            .collect::<Vec<_>>(),
-        vec![1, 2]
-    );
-    assert_eq!(retained[0].encode().unwrap(), frame_one);
+    assert_eq!(new_reader.write_count().unwrap(), 0);
+    assert!(new_reader.retained_frames().unwrap().is_empty());
+    assert!(matches!(
+        new_reader.read_since(0, StreamKey::SymbolId(1)).unwrap(),
+        ReadOutcome::Empty
+    ));
+    assert!(new_reader.latest(1).unwrap().is_none());
+    assert!(new_reader.latest_by_symbol("SSE:560010").unwrap().is_none());
 
-    let frame_three = simple_quote_frame(1, 3, "SSE:560010", 1_020_000_000);
-    writer.write_frame(&frame_three).unwrap();
+    // New epoch writes start at slot 0 / seq 1; only the new frame is visible.
+    assert_eq!(
+        writer.write_frame(&frame_new).unwrap(),
+        WriteStatus::Written { write_count: 1 }
+    );
     writer.sync().unwrap();
-    assert_eq!(new_reader.write_count().unwrap(), 3);
-    assert_eq!(new_reader.latest(1).unwrap().unwrap().header.seq, 3);
-    match new_reader.read_since(2, StreamKey::SymbolId(1)).unwrap() {
+    let header = new_reader.header().unwrap();
+    assert_eq!(header.epoch, 2);
+    assert_eq!(header.write_count, 1);
+    assert_eq!(header.symbols_sha, symbols_sha);
+    let retained = new_reader.retained_frames().unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].encode().unwrap(), frame_new);
+    match new_reader.read_since(0, StreamKey::SymbolId(1)).unwrap() {
         ReadOutcome::Frames(frames) => {
-            assert_eq!(
-                frames
-                    .iter()
-                    .map(|frame| frame.header.seq)
-                    .collect::<Vec<_>>(),
-                vec![3]
-            );
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].header.seq, 1);
+            assert_eq!(frames[0].encode().unwrap(), frame_new);
         }
-        other => panic!("expected Frames after restart, got {other:?}"),
+        other => panic!("expected only new epoch frame, got {other:?}"),
     }
+    assert_eq!(
+        new_reader.latest(1).unwrap().unwrap().encode().unwrap(),
+        frame_new
+    );
+    // Old-epoch cursor must not resurface old frames: seq<=cursor is skipped.
+    assert!(matches!(
+        new_reader.read_since(1, StreamKey::SymbolId(1)).unwrap(),
+        ReadOutcome::Empty
+    ));
 
     // Mismatched geometry rebuilds atomically; epoch still advances.
     let mut rebuilt = ShmWriter::create(root.path(), Kind::Quote, 4, 256).unwrap();
     assert_eq!(rebuilt.epoch(), 3);
     assert_eq!(rebuilt.write_count(), 0);
+    assert_eq!(rebuilt.dropped(), 0);
     let stale = new_reader.latest(1).unwrap_err();
     assert!(
         matches!(
@@ -657,15 +747,16 @@ fn epoch_restart_keeps_slots_and_marks_old_reader_stale() {
     assert_eq!(header.slot_size, 256);
     assert!(fresh.retained_frames().unwrap().is_empty());
     assert_eq!(
-        rebuilt.write_frame(&frame_three).unwrap(),
+        rebuilt.write_frame(&frame_new).unwrap(),
         WriteStatus::Written { write_count: 1 }
     );
 }
 
 #[test]
-fn writer_normalises_odd_seqlock_after_crash() {
+fn writer_clears_odd_seqlock_after_crash_restart() {
     let root = TempRoot::new("seqlock-fix");
     let frame_one = simple_quote_frame(1, 1, "SSE:560010", 1_000_000_000);
+    let frame_new = simple_quote_frame(1, 1, "SSE:560010", 1_020_000_000);
     let mut writer = ShmWriter::create(root.path(), Kind::Quote, 4, 512).unwrap();
     writer.write_frame(&frame_one).unwrap();
     writer.sync().unwrap();
@@ -677,9 +768,26 @@ fn writer_normalises_odd_seqlock_after_crash() {
         .unwrap();
     drop(file);
 
-    let writer = ShmWriter::create(root.path(), Kind::Quote, 4, 512).unwrap();
+    // Restart clears every slot header (including the torn odd seqlock):
+    // crash leftovers are no longer observable by any reader.
+    let mut writer = ShmWriter::create(root.path(), Kind::Quote, 4, 512).unwrap();
     assert_eq!(writer.epoch(), 2);
-    assert_eq!(writer.write_count(), 1);
+    assert_eq!(writer.write_count(), 0);
+    assert_eq!(writer.dropped(), 0);
+    assert_eq!(
+        slot_header_bytes(&path, 0, 512),
+        [0u8; 16],
+        "torn slot header zeroed on restart"
+    );
+    let reader = ShmReader::open(root.path(), Kind::Quote).unwrap();
+    assert!(reader.retained_frames().unwrap().is_empty());
+    assert!(reader.latest(1).unwrap().is_none());
+
+    // Writes resume from slot 0 with a clean (even) seqlock.
+    assert_eq!(
+        writer.write_frame(&frame_new).unwrap(),
+        WriteStatus::Written { write_count: 1 }
+    );
     writer.sync().unwrap();
     let raw = fs::read(&path).unwrap();
     let seqlock = u64::from_be_bytes(
@@ -687,11 +795,10 @@ fn writer_normalises_odd_seqlock_after_crash() {
             .try_into()
             .unwrap(),
     );
-    assert_eq!(seqlock % 2, 0, "odd seqlock normalised to even");
-    let reader = ShmReader::open(root.path(), Kind::Quote).unwrap();
+    assert_eq!(seqlock % 2, 0, "seqlock is even after restart and write");
     let latest = reader.latest(1).unwrap().unwrap();
     assert_eq!(latest.header.seq, 1);
-    assert_eq!(latest.encode().unwrap(), frame_one);
+    assert_eq!(latest.encode().unwrap(), frame_new);
 }
 
 #[test]

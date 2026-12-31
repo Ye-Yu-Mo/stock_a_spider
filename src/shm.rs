@@ -290,7 +290,8 @@ pub struct ShmWriter {
 
 impl ShmWriter {
     /// 创建/打开 ring：
-    /// - 既有文件几何匹配 → 保留槽内容/计数、normalise 奇数 seqlock、epoch+1 原地写；
+    /// - 既有文件几何匹配 → 保留几何/`symbols_sha`、`write_count`/`dropped` 归零、
+    ///   `epoch+1` 原地写，并清零全部槽头（旧 epoch 帧不再保留）；
     /// - 不匹配或损坏 → 同目录临时文件 + rename 原子重建（epoch 仍 +1）；
     /// - 根目录 0700，文件 0600。
     pub fn create(
@@ -334,17 +335,15 @@ impl ShmWriter {
                 .epoch
                 .checked_add(1)
                 .ok_or_else(|| ShmError::Header("epoch overflow".into()))?;
-            // normalise 奇数 seqlock（崩溃遗留的写入中状态）：+1 变偶数，保留槽内容。
-            for index in 0..slot_count {
-                let offset = slot_offset(index, slot_size);
-                let mut lock = [0u8; 8];
-                file.read_exact_at(&mut lock, offset)?;
-                let seqlock = u64::from_be_bytes(lock);
-                if seqlock % 2 == 1 {
-                    file.write_all_at(&seqlock.wrapping_add(1).to_be_bytes(), offset)?;
-                }
-            }
+            header.write_count = 0;
+            header.dropped = 0;
+            // 先落新 header：旧 reader 立即 Stale，且 write_count=0 时看不到旧槽帧。
             file.write_all_at(&header.encode(), 0)?;
+            // 再清零全部槽头 16B（seqlock=0 偶稳、len=0 空槽、crc=0）。
+            let zero_slot_header = [0u8; SLOT_HEADER_LEN];
+            for index in 0..slot_count {
+                file.write_all_at(&zero_slot_header, slot_offset(index, slot_size))?;
+            }
             return Ok(Self {
                 path,
                 kind,
