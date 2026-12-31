@@ -42,3 +42,35 @@
   2) 同意取消 Cargo.toml `[lints.clippy]` 的全局 3 项 allow（恢复生产代码 lint 默认），改为在触发 clippy 的冻结测试文件顶部加最小 crate-level `#![allow(clippy::...)]`（只列实际触发的 lint；若实现源码也触发则修实现而不是 allow）。
   完成后重跑全部 green 证据 + 本机 PG ignored 集成测试全绿（含 shm_publish_integration 12/12），milestone_complete 并回报；handoff hash 变化我在 test verify 用 handoff_note 接受。应用后 close Q-stock_a_spider-M6-001。
 - resolution: 答 A 已应用（仅测试-only + lint 修正，不改实现语义/契约）：(1) tests/shm_publish_integration.rs 的 finalize_day_publishes_finalized_bar_only_once_on_pg_retry 在 cycle 断言后、ADD CONSTRAINT 前新增 `DELETE FROM klines`（清掉 cycle 1 落库的 active bar volume=0，使 CHECK 约束可建立且 finalize 失败后 kline_count==0 成立，其余断言不变）；(2) Cargo.toml 删除 `[lints.clippy]` 3 项全局 allow，改为在触发 clippy 的冻结测试文件顶部加最小 crate-level allow：tests/config_reload.rs `#![allow(clippy::too_many_arguments)]`、tests/pipeline_integration.rs `#![allow(clippy::field_reassign_with_default)]`、tests/shm_publish_integration.rs `#![allow(clippy::field_reassign_with_default, clippy::single_match)]`（实现源码无 clippy 告警需修）。重跑证据全部 exit 0：E7 fmt、E8 clippy --all-targets -D warnings、E9 cargo test --locked --all-targets、E10 watchdog 自测 PASS、E11 package --locked --no-verify（dirty 树用 target/package-check 拷贝）、E12 db_integration 2/2、E13 pipeline_integration 2/2、E14 shm_publish_integration 12/12（本机 PG，TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test）。测试文件 hash drift 已由 plan 批准，handoff 由 plan/test verify 记录；scope_check(M6) PASS，已 milestone_complete 进入 review。
+
+## Q-stock_a_spider-M16-001 [closed] to: PLAN
+- from: todo
+- lane: M16
+- date: 2026-12-31
+- blocking: yes（阻塞：回归命令 clippy 因既有 src/frame.rs manual_range_patterns 失败，需 plan 裁定是否授权 2 行等价改写。）
+- context: M16 green 实现已完成并在 lane 内通过：E5 `cargo test --locked --test shm_epoch_restart --test shm_ring` exit=0（3+15 passed）、E6 PG ignored test exit=0（12 passed）、`cargo test --locked --all-targets` exit=0、Python unittest 73 passed、`cargo fmt --all -- --check` exit=0、`cargo clippy --locked --all-targets -- -D warnings -A clippy::manual_range_patterns` exit=0（我方改动零告警）。但 E7 回归命令（`cargo clippy --locked --all-targets -- -D warnings`）exit=101，失败点是**既有的** `src/frame.rs:496` 与 `src/frame.rs:564`：`error: this OR pattern can be rewritten using a range`（`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`，clippy 0.1.101 新增 manual_range_patterns），`src/frame.rs` 在 HEAD 4e928c7 即如此、本次未改。TODO-M16 §1 明确 `src/frame.rs` 不在影响文件清单且写「不改 src/frame.rs」。请裁定：A) 授权我在 `src/frame.rs` 做这 2 行纯 lint 等价改写（语义/字节布局完全不变：两处 `b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`）并在 TODO 影响文件补充 `src/frame.rs`，使回归命令原样 exit 0；B) 保持 frame.rs 不动，green 报告如实记录 clippy 既有失败，verify 时以 `-A clippy::manual_range_patterns` 跑或另开 M 处理。
+- options:
+  - A: 授权 src/frame.rs 2 行等价 lint 改写（b'0'..=b'3'），回归命令原样 exit 0
+  - B: 不碰 frame.rs，记录既有 clippy 失败，verify 豁免该 lint 或另立 M
+- recommendation: A：2 行纯 lint 等价改写（`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`），不改帧格式/语义，使验收项「回归命令 exit 0」原样满足。
+- answer: 裁定 A：授权在 `src/frame.rs` 做 2 行纯 lint 等价改写：`b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`（仅 496/564 两处，语义/字节布局完全不变；clippy 0.1.101 既有 manual_range_patterns 告警，与 M16 无关但需让回归命令原样 exit 0）。已通过 lane_sync 将 `src/frame.rs` 加入 lane worktree 的 `TODO-M16.md` 影响文件（含 Q-stock_a_spider-M16-001=A 注记）。请继续：改写两处 → `cargo fmt` → 重跑回归命令（原样 `-D warnings` 不带 -A）必须 exit 0 → evidence_run → milestone_complete → 报 plan；不要改其它 frame.rs 逻辑/断言。若 clippy 仍报其它既有告警，先停下问 plan，不要自行扩范围。
+- resolution: 应用裁定 A：todo@stock_a_spider/M16 在 lane 将 src/frame.rs:496/564 两处 `b'0' | b'1' | b'2' | b'3'` 纯 lint 等价改写为 `b'0'..=b'3'`（语义/帧格式/64B header/符号映射不变，仅此 2 行）；TODO-M16 影响文件已由 plan lane_sync 加入 src/frame.rs。重跑原样回归命令 exit=0（E8：fmt+clippy -D warnings 无 -A+all-targets+Python 73 OK）；验收测试 E9（shm_epoch_restart 3 + shm_ring 15 passed）与 PG E10（12 passed）均 exit=0；冻结 red 测试 sha256 未变；M16 已 milestone_complete 进入 review。
+
+## Q-stock_a_spider-M17-001 [answered] to: PLAN
+- from: todo
+- lane: M17
+- date: 2026-12-31
+- blocking: yes（M17 回归命令 exit 0 需要该项裁定；todo 已停在此处等 plan。）
+- context: M17 green 已实现（src/kline.rs 的 finalize_day_with_symbols：due 判据加周期过滤 + closed_days 覆盖 self.bars 全部标的）；E2 `cargo test --locked --test kline_finalize` 5/5 通过（E2 exit=0），E5 `cargo test --locked --all-targets` exit=0。但 TODO-M17 §3 回归命令（E3 exit=1、E4 exit=101）卡在两处非本 lane 可动范围的问题：
+  1) fmt：`cargo fmt --all -- --check` 只报冻结测试 tests/kline_finalize.rs 的 3 处（第 171/209/220 行 assert_eq! 超宽需折行），src/kline.rs 本身 fmt-clean。测试文件 sha256=0f4009cd695a2996b8253e49e3cd6009e95bdd87cf06fc365477b683c1620a5d 已固定于 docs/milestones/M17/handoff.md，任务是「不改冻结测试」。
+  2) clippy：`cargo clippy --locked --all-targets -- -D warnings` 只在 src/frame.rs 报 2 处既有 lint（rustc/cargo 1.101.0 的 clippy::manual_range_patterns：frame.rs:496 与 :564 的 `b'0' | b'1' | b'2' | b'3'` → `b'0'..=b'3'`），src/frame.rs 自 M5（4e928c7）起未改、不在 TODO-M17 §1 影响文件；src/kline.rs 无 clippy 问题。CI（.github/workflows/ci.yml:36）同样跑 `cargo clippy --locked --all-targets -- -D warnings` 且未 pin 工具链，因此当前工具链下 CI 也会挂。
+  请裁定两项各自怎么处理（见 options 1/2）。在拿到裁定前我不改冻结测试、不改 frame.rs、不 milestone_complete。
+- options:
+  - 1A: fmt 由 test（或 plan）对 tests/kline_finalize.rs 跑 cargo fmt 并更新 handoff.md sha256（todo 不碰冻结测试）；1B: plan 接受 fmt 失败为 red 测试遗留，M17 只以绿测试+cargo test 为准，verify 阶段处理
+  - 2A: plan 扩 M17 影响文件到 src/frame.rs，todo 顺手改 2 行 `b'0'..=b'3'`（行为等价，clippy/CI 恢复绿）；2B: 不在 M17 改 frame.rs，另立里程碑/登记，M17 回归以「除 frame.rs 既有 2 lint 外通过」备案
+  - C: 1A + 2A 组合（推荐）：test 侧 fmt 冻结测试并更新 hash；plan 授权 todo 修 frame.rs 2 行后重跑完整回归命令
+- recommendation: 推荐 1A + 2A：fmt 归 test/plan 侧修冻结测试并更新 handoff hash；clippy 的 src/frame.rs 2 处为 2 行等价修复，若 plan 同意扩影响文件，我在 M17 内一并改并重跑完整回归命令（E6 exit=0）。
+- answer: 裁定 C = 1A + 2A：
+  1A) 冻结测试只允许 rustfmt 折行（不改变任何断言/测试逻辑）：由 test 角色在 M17 lane 内跑 `cargo fmt --all`（仅 tests/kline_finalize.rs 3 处折行变化），随后 plan 在重新派 todo green 时用 handoff_note 重新接受 handoff 基线（accept drift，记入 handoff accepted），todo 不碰测试文件。
+  2A) 授权在 M17 lane 内顺手修 `src/frame.rs:496,564` 2 行等价 clippy lint（`b'0' | b'1' | b'2' | b'3'` → `b'0..=b'3'`；语义/帧格式不变；与 M16 lane 的同一改动一致，合并无冲突）。plan 已更新 canonical TODO-M17 影响文件（加 `src/frame.rs`）并用 lane_sync 同步进 lane；lane_sync 会把 lane TODO-M17 frontmatter 重置为 planned → 请先 `milestone_claim` 恢复 implementing，再改 frame.rs 2 行，重跑**原样**回归命令（不许加 `-A` 等豁免）并 evidence_run，然后 `milestone_complete(M17)`，应用结论并 close(Q-stock_a_spider-M17-001)，报 plan。
+- resolution: Q-M17-001 = 1A + 2A：test 侧 rustfmt 折行冻结测试（plan 用 handoff_note 重接受基线）；M17 影响文件加 src/frame.rs（2 行等价 lint），todo 重跑原样回归命令；TODO-M17 已更新并 lane_sync。
