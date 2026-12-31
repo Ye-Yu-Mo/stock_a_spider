@@ -1,6 +1,12 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> 状态：**v0.16，2026-12-31**，`plan@stock_a_spider` 更新；**v0.16 / 新增 M13（G18 SUPERSEDED 标注 0003 equity DDL 草案，docs-only）**——
+> 状态：**v0.17，2026-12-31**，`plan@stock_a_spider` 更新；**v0.17 / 新增 M14（README/归档文档真源盘点第一轮，docs-only）**——
+> 用户 2026-12-31 item 242：① `README.md` 顶部加 `last_verified: 2026-12-31` 块（指向 PLAN v0.17 / 权威权益 DDL
+> `market_data/docs/equity-env-schema-20261230.md` §2 方案 A 新表 `equity_daily_env` / 旧草案 SUPERSEDED / 真源清单；
+> 结构树最小补 `lib.rs`/`symbol.rs`）；② 新增 `docs/truth-inventory-20261231.md` 第一轮真源清单
+> （file → last_verified → current/historical/SUPERSEDED → 权威指针；生产状态一律「待 ops 只读确认」）；
+> ③ 不改代码/测试/schema/DDL、不执行 DDL、不删历史文件、不改 `docs/agent-questions.md`、不部署/不 ssh/不 push。
+> v0.16 / 新增 M13（G18 SUPERSEDED 标注 0003 equity DDL 草案，docs-only）——
 > 用户 2026-12-31 item 32 定权益生产切换走**方案 A**（新建 `stock_a_spider.equity_daily_env` 表 + market_data 新 writer，M283/M284）；
 > G18 resolved：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` + `_rollback.sql` 顶部标 SUPERSEDED、禁止执行
 > （保留历史草案文本；SQL 加 fail-closed 安全门防误执行），权威 DDL/契约以 `market_data/docs/equity-env-schema-20261230.md` §2 为准；
@@ -32,7 +38,9 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.16
+> 版本：v0.17
+> v0.17（2026-12-31）：新增 M14（README/归档文档真源盘点第一轮；`README.md` 顶部 `last_verified` 块 + 最小事实修正；
+> `docs/truth-inventory-20261231.md` 清单；`TODO-M14.md`；docs-only，不改代码/测试/schema/DDL/不执行 DDL/不 push）。
 > v0.16（2026-12-31）：新增 M13（G18 SUPERSEDED 标注 R-CON-01 0003 ALTER 草案；方案 A 新表 `equity_daily_env` 为准；docs-only，不改 schema/不执行 DDL）。
 > v0.15（2026-12-30）：R-CON-01 权益读模型/环境维度 M12（`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` +
 > `_rollback.sql` active 草案、`TODO-M12.md`）；docs-only，不改 schema/不执行 DDL/不写代码/不部署。
@@ -188,7 +196,11 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M6 | Track C：单 fetcher 唯一外部拉取点 → SHM 发布 + 同进程单写 PG 热库 + 停旧 WS/内部清理 | 帧先发布；表结构不变可回滚；停重复/旧路径 |
 | M7 | Track C：7 天热库/每日 Parquet 收口 + 不可再生录制（按签核）+ D103 切换/回滚 runbook | 协调 market_data 导出 cron/7d guard；ops 切换，旧线保留 ~1 周 |
 | M8 | 后续修复：cycle_timeout 指标化/调优 + SHM-serial/PG 事务顺序语义 + serial gap 验收口径（2026-12-16 立项，今天不改，排期后续） | 278 次超时/31 个 serial gap 的已知缺陷可观测、可调优、口径固化 |
+| M10 | `klines` TW 1m P1 根因治理（P2 重开：部分覆盖索引 DDL）+ TW 1m `pg_retention` 清理链路核实（v4，planned 只读规划） | 高 IO 下 console SQL 25.2 s；最小部分覆盖索引 DDL 草案 + retention 核实（待 ops；不改 schema） |
+| M11 | CI harness 修复（`__pycache__` 脏树 + macOS PEP 668 duckdb 安装） | CI run 50806495597：ubuntu 打包脏树、macos duckdb 安装失败 |
+| M12 | R-CON-01 权益读模型/环境维度契约（equity_daily env 键、账户口径、切换连续性/回滚） | 同名账户跨环境覆盖；离线契约/测试（S1/0003 已由 M13 标 SUPERSEDED） |
 | M13 | G18 SUPERSEDED 标注 0003 equity DDL 草案（docs-only） | 旧 S1/0003 ALTER 草案作废、指向 market_data 方案 A 新表 `equity_daily_env` DDL；防误执行安全门；文档/工作区收口 |
+| M14 | README/归档文档真源盘点第一轮（docs-only，item 242） | README 顶部 `last_verified` 块与真源指针；`docs/truth-inventory-20261231.md` 清单（状态/权威指针；生产状态待 ops 只读确认）；不改代码/测试/schema |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -624,6 +636,38 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
+### M14 — README/归档文档真源盘点第一轮（docs-only）
+
+> 2026-12-31 · 用户 item 242（data-main 派发）：第一轮真源盘点 README / 归档与历史文档（docs-only）。
+> **结论/范围**：`README.md` 顶部加 `last_verified: 2026-12-31` 块与当前真源指针（`PLAN.md` v0.17；权威权益 DDL/契约
+> `market_data/docs/equity-env-schema-20261230.md` §2 方案 A 新表 `equity_daily_env`；旧 `docs/equity-daily-env-schema.md` +
+> `docs/sql/0003_equity_daily_env*.sql` = SUPERSEDED、禁止执行；真源清单与关键文档）；新增第一轮清单
+> `docs/truth-inventory-20261231.md`（file → last_verified → current/historical/SUPERSEDED → 权威指针；生产状态一律「待 ops 只读确认」）；
+> 仅最小修正 README 事实缺漏（结构树补 `lib.rs`/`symbol.rs`），不重写全文。
+
+#### 交付物
+
+1. `README.md` 顶部 `last_verified` 块 + 最小事实修正（不改写历史章节）。
+2. `docs/truth-inventory-20261231.md`：覆盖 README、PLAN、`docs/equity-daily-env-schema.md`、`docs/sql/0003_*`、
+   `docs/klines-tw-1m-index.md`、`docs/sql/0002_*`、`docs/agent-questions.md`（tracked 未改动，仅列清单）、Track C `docs/a-online-*.md`、
+   TODO/handoff/evidence/`CHANGELOG.md` 等；注明本仓无 `docs/index.md`、无 `docs/archive/`；生产状态一律标「待 ops 只读确认」。
+3. `PLAN.md` v0.17 / `TODO-M14.md`；证据 `docs/evidence/M14.jsonl`（grep / diff-check / 文档存在性核对）；
+   `scope_check(M14)` PASS；本地 docs-only 提交经 `commit_request` 由 data-main 批准（不 push）。
+
+#### 不做
+
+- 不改 `src/**`、`tests/**`、`Cargo.*`、`migrations/**`、`python/**`、`config.toml.example`；不改 schema/不执行 DDL；
+- 不改 `docs/agent-questions.md`（tracked 未改动，plan 无写权限）；不改既有 `docs/evidence/**` / handoff；不删历史文件；
+- 不重写 README 历史章节；不部署/不 ssh/不 push；不碰其它仓；不主张任何生产状态（全部「待 ops 只读确认」）。
+
+#### 验收标准
+
+- [x] `README.md` 顶部 `last_verified: 2026-12-31` 块含 PLAN 指针（M1–M13 已验收/提交；M10 planned 只读规划 v4；M12 R-CON-01 契约；M13 G18 SUPERSEDED 标注）、权威权益 DDL 指针（`market_data/docs/equity-env-schema-20261230.md` §2 方案 A 新表 `equity_daily_env`；旧表冻结只读）、SUPERSEDED 警示（禁止执行；fail-closed RAISE gate）与真源清单/关键文档指针。
+- [x] `docs/truth-inventory-20261231.md` 覆盖指定文件，逐行含 last_verified=2026-12-31 / 状态 / 权威指针；生产状态标「待 ops 只读确认」；`docs/agent-questions.md` 仅列清单未改动。
+- [x] 无代码/测试/schema/DDL 改动；`scope_check(M14)` PASS；证据 `docs/evidence/M14.jsonl` exit 0；不 push。
+
+---
+
 ## 5. 顺序与依赖
 
 1. **M1** 必须先行：它决定 main 上是否有正确部署资产；M2 的改动也需要一条可信的
@@ -647,6 +691,8 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
    与 market_data **M283/M284**、infra **M95** 对齐；DDL/部署/切换由 ops 另走审批，OP-CLEAN-1 hold。
 10. **M13（2026-12-31，G18）**：M12 的 S1/0003 ALTER 草案已 SUPERSEDED（方案 A 新表 `equity_daily_env` 为准，market_data M283/M284 accepted 已实现读写新表）；
    只做文档标 SUPERSEDED + SQL 防误执行安全门；旧表 `equity_daily` 保持冻结只读、不 ALTER；不执行 DDL/不改 schema。
+11. **M14（2026-12-31，item 242）**：README/归档文档真源盘点第一轮（docs-only）——README 顶部 `last_verified` 块 + `docs/truth-inventory-20261231.md`
+   清单 + PLAN v0.17；production 状态一律「待 ops 只读确认」；无代码/测试/schema/DDL 改动，不 ssh/不部署/不 push。
 
 ---
 
@@ -704,3 +750,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.14 | 2026-12-24 | P1 `babc59555`（高 IO 25.2 s）重开 P2：`docs/klines-tw-1m-index.md` v4、`docs/sql/0002_*` active 草案（最小部分覆盖索引 `idx_klines_tw_1m_ts_code` + DROP CIC 回滚）、M10 v4（ops 低峰条件窗口执行单/ops_request 建议/ETA、TW 1m retention 核实结论与条件 scoped apply、plan@market_data 对齐点）；只读/规划，不改 schema/不执行 DDL |
 | v0.15 | 2026-12-30 | 新增 M12（R-CON-01 权益读模型/环境维度契约）：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql` + `_rollback.sql` active 草案（additive `env_class/env_sub` + 新 PK）、`TODO-M12.md`；旧行空串=legacy_unknown 不推断；切换连续性/回滚；离线契约测试；docs-only/SQL 草案/不改 schema/不执行 DDL |
 | v0.16 | 2026-12-31 | 新增 M13（G18）：M12 的 S1/0003 ALTER 草案整体 SUPERSEDED（方案 A 新表 `equity_daily_env` 为准，权威 DDL 见 `market_data/docs/equity-env-schema-20261230.md` §2）；`docs/equity-daily-env-schema.md` + `docs/sql/0003_*` 标 SUPERSEDED 并加 SQL fail-closed 安全门；`TODO-M13.md`；docs-only/不改 schema/不执行 DDL/不删历史文件/不 push |
+| v0.17 | 2026-12-31 | 新增 M14（item 242）：README 顶部 `last_verified: 2026-12-31` 块与真源指针 + 结构树最小修正；新增 `docs/truth-inventory-20261231.md` 第一轮真源清单（状态/权威指针；生产状态「待 ops 只读确认」）；`TODO-M14.md`；docs-only/不改代码/测试/schema/DDL/不执行 DDL/不删历史文件/不 push |

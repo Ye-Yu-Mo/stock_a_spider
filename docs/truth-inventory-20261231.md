@@ -1,0 +1,70 @@
+# stock_a_spider 文档真源盘点（第一轮）
+
+> **last_verified: 2026-12-31（docs-only 盘点；以 PLAN/TODO 与下列真源为准）**
+> 范围：本仓跟踪的 README / PLAN / TODO / docs 文档（docs-only；不改代码/测试/schema/DDL；未 ssh、未走 ops）。
+> 执行：`plan@stock_a_spider`（M14，docs-only，`tdd: false`；item 242）。
+> **重要**：本盘点只核验仓内文档/文件的相互一致性与仓内可查判据；**任何生产/线上事实（进程、cron、PG 行数、
+> 索引/DDL 是否已执行、retention 水位等）本轮均未验证 → 一律标「待 ops 只读确认」**，不得当作已验证事实。
+
+## 1. 文档真源清单（file → last_verified → 状态 → 权威指针）
+
+状态取值：**current**（当前口径，可作为真源）/ **historical**（历史记录/已执行，仅作背景）/
+**SUPERSEDED**（作废，禁止执行/不得引用为事实）。所有行的 `last_verified` 均为 `2026-12-31`（本轮盘点日期）。
+
+| 文件 | last_verified | 状态 | 权威指针 / 说明 |
+|---|---|---|---|
+| `README.md` | 2026-12-31 | current（顶部 `last_verified` 块为本轮新增；其余为部署/配置/历史说明） | 顶部块 → `PLAN.md` v0.17、本清单、`market_data/docs/equity-env-schema-20261230.md` §2；版本 `v0.7.0` 与 `Cargo.toml` 一致；结构树本轮补齐 `lib.rs`/`symbol.rs`；线上部署/运行状态**待 ops 只读确认** |
+| `PLAN.md` | 2026-12-31 | current（v0.17） | 本仓计划真源；里程碑状态以 `mpt-workflow status` / TODO 工具为准（M1–M8、M11–M14 已验收/提交；M10 planned 只读规划 v4） |
+| `TODO-M14.md` | 2026-12-31 | current（本轮 docs-only 里程碑契约） | `PLAN.md` § M14；本清单 |
+| `docs/truth-inventory-20261231.md` | 2026-12-31 | current（本文件） | 第一轮真源清单；后续盘点续写本文件或新增日期版 |
+| `docs/equity-daily-env-schema.md` | 2026-12-31 | **SUPERSEDED**（G18；历史/口径参考，M12 草案原文） | 权威 DDL/契约 = `market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `stock_a_spider.equity_daily_env`）+ `market_data/docs/equity-read-interface-20261230.md`；旧表 `equity_daily` 冻结只读、不 ALTER |
+| `docs/sql/0003_equity_daily_env.sql` | 2026-12-31 | **SUPERSEDED**（G18；禁止执行；含 fail-closed `RAISE EXCEPTION` 安全门） | 同上；不进 `migrations/`；任何执行都属误操作。生产 `equity_daily_env` 是否已建表**待 ops 只读确认**（方案 A DDL 由 market_data 另走 ops_request） |
+| `docs/sql/0003_equity_daily_env_rollback.sql` | 2026-12-31 | **SUPERSEDED**（G18；禁止执行；含 fail-closed `RAISE EXCEPTION` 安全门） | 同上；方案 A 回滚见 `market_data/docs/equity-env-schema-20261230.md` |
+| `docs/klines-tw-1m-index.md` | 2026-12-31 | current / 规划（M10 v4，**planned**；只读规划，未改 schema） | `PLAN.md` § M10；`docs/sql/0002_*`；索引 DDL 是否已执行、TW 1m `pg_retention` 清理是否正常**待 ops 只读确认**（12-15/12-16 过期日是否已删仍无日志证据，fail-closed） |
+| `docs/sql/0002_klines_tw_1m_idx.sql` | 2026-12-31 | ACTIVE DRAFT（待 ops 低峰 `ops_request→批准→ops_apply`；本轮未执行） | `docs/klines-tw-1m-index.md` §7 / `PLAN.md` § M10；生产索引状态**待 ops 只读确认** |
+| `docs/sql/0002_klines_tw_1m_idx_rollback.sql` | 2026-12-31 | ACTIVE（回滚/清理 INVALID 残留；本轮未执行） | 同上 |
+| `docs/agent-questions.md` | 2026-12-31 | tracked、**本轮未改动**（历史/已关闭问答记录；plan 无写权限） | 最近改动 `7d4f8c7`；不纳入 M14 commit；问题状态以 workflow 问答板为准（本仓 M5/M6 问题均 closed） |
+| `docs/a-online-frame-contract.md` | 2026-12-31 | current（Track C wire 契约 schema=1，2026-12-15 签核；§8 已知源差异） | kind/schema 唯一登记 `quant-core` `qc-dist`；实现 `src/frame.rs`；配套 `docs/a-online-client.md` |
+| `docs/a-online-client.md` | 2026-12-31 | current（M5 Rust/Python 客户端用法） | `docs/a-online-frame-contract.md`；实现 `src/{frame,shm,symbol_table}.rs`、`python/trade_cn_shm.py` |
+| `docs/a-online-track-c.md` | 2026-12-31 | current（Track C 设计与签核，M4；§10/§11 为接口实现状态记录） | `docs/a-online-frame-contract.md`；`PLAN.md` § M4–M7 |
+| `docs/a-online-recording.md` | 2026-12-31 | current（M7 5 档录制器规格） | 实现 `scripts/trade_cn_book_recorder.py`；上线/运行状态**待 ops 只读确认** |
+| `docs/a-online-inventory.md` | 2026-12-31 | historical（M4 只读盘点快照，基于 2026-12-10 inventory/文档；**不是当前线上事实**） | 现行设计 `docs/a-online-track-c.md`；线上事实以 `infra/inventory/` + ops 只读确认为准 |
+| `docs/a-online-switch.md` | 2026-12-31 | historical（D103 切换/回滚 runbook，2026-12-15 编写；切换已于 12-16 验收，旧 1 周回滚窗已过） | 验收记录 `docs/a-online-activation.md` §5 / `PLAN.md` §6.7–6.8；当前运行与 OP-S3 清理状态**待 ops 只读确认** |
+| `docs/a-online-activation.md` | 2026-12-31 | historical（M6 v3 失败复盘 + S1–S3 验收记录，含 12-22 M8 进展注记） | `PLAN.md` §6.7–6.8；后续 M8/M10 见 `PLAN.md` 对应章节 |
+| `docs/a-online-s2-close-checklist.md` | 2026-12-31 | historical（2026-12-16 收盘后验收清单，已执行通过） | 验收记录 `docs/a-online-activation.md` §5（W1/W1b/W2 通过，`op-mxpt0che-7bcb92` 等） |
+| `TODO-M1.md` … `TODO-M8.md` | 2026-12-31 | historical（已验收/提交里程碑的 TODO 记录） | `PLAN.md` §4 对应小节；状态以 `mpt-workflow status` 为准 |
+| `TODO-M10.md` | 2026-12-31 | current / planned（M10 v4 只读规划；待 ops 执行/核实） | `PLAN.md` § M10；`docs/klines-tw-1m-index.md` v4 |
+| `TODO-M11.md` / `TODO-M12.md` / `TODO-M13.md` | 2026-12-31 | historical（已验收/提交；M12 离线实现、M13 SUPERSEDED 标注） | `PLAN.md` § M11–M13；`docs/evidence/M11.jsonl`、`M12.jsonl`、`M13.jsonl` |
+| `docs/milestones/M*/handoff.md` | 2026-12-31 | historical（机器生成 TDD handoff；M5–M8、M12） | 对应 `TODO-Mn.md` / `docs/evidence/Mn.jsonl`；不手工编辑 |
+| `docs/evidence/M*.jsonl` | 2026-12-31 | historical（各里程碑机器记录证据；plan 只读，仅 `evidence_run` 写入） | 不手工编辑；对应 `TODO-Mn.md` |
+| `CHANGELOG.md` | 2026-12-31 | current（版本历史；当前版本 `0.7.0`，最新条目 `[Unreleased] — M8 Part A`） | `Cargo.toml` `version = "0.7.0"`；发版流程以 main/用户 push + tag 为准 |
+
+> 说明：本仓**没有** `docs/index.md`（无独立文档索引；入口 = `README.md` 顶部块 + 本清单 + `PLAN.md`）；
+> 伞仓 `docs/index.md` 属根仓（main 维护）。本仓无 `docs/archive/`。
+> `AGENTS.md` 为 mpt-workflow 本地生成/未跟踪文件，不在本清单范围。
+
+## 2. README 关键断言核对（第一轮）
+
+| README 断言 | 仓内核对（2026-12-31，docs-only） | 结论 |
+|---|---|---|
+| `当前版本：v0.7.0` | `Cargo.toml` `version = "0.7.0"` | 一致 |
+| 配置表默认值（`poll_interval_secs=1`、`source_timeout_ms=800`、`cycle_timeout_ms=4000`、`periods=["1m","5m","1d"]`、`holidays=[]`、`legacy_retention_enabled=false`、`[shm] enabled=true`/`slot_count=4096`/`slot_size=2048`、`metrics_path="cycle_metrics.json"` 等） | `config.toml.example` | 一致（字段与默认值） |
+| 环境变量覆盖表（`SPIDER_*`） | `config.toml.example` 头注释 | 一致 |
+| 项目结构树 | `src/` 实际文件 | 本轮补齐遗漏的 `lib.rs`、`symbol.rs`（最小修正） |
+| 旧 WS 推送/metrics 已移除；M8 起 `src/metrics.rs` 为新指标模块 | `PLAN.md` v0.7/v0.8、`README.md` M8 Part A 段（自洽） | 文档自洽；源码细节未在本轮逐行复核 |
+| 实时行情统一帧（Quote 6/Tick 7/Bar 8，schema=1）与 SHM/PG 单写 | `docs/a-online-frame-contract.md`、`docs/a-online-client.md`、`PLAN.md` M5–M6 | 一致（文档级） |
+| 部署目标 leaf `/home/jas/apps/stock_a_spider`、cron `spider_watch.sh`、PG 容器 `stock_a_spider_pg`、7 天热库清理归 `market_data` `pg_retention` | 本仓 `deploy/` 与文档 | **待 ops 只读确认**（本轮未 ssh/未走 ops） |
+| `spider_watch.sh` 判据、阈值、状态文件、`holidays=[]` 限制 | `deploy/spider_watch.sh`、`deploy/test_watchdog.sh`（仓内文件存在） | 仓内文件在；线上 cron/行为**待 ops 只读确认** |
+| 二进制无 `--version`、用 sha256 + 进程 + ticks 判据 | `README.md` 自身与 `PLAN.md` M1 | 文档级一致；线上 sha/进程**待 ops 只读确认** |
+
+## 3. 未决 / 待 ops 只读确认（不声称已验证）
+
+- 线上 spider 二进制 sha/进程、`spider_watch.sh` cron、`stock_a_spider_pg` 容器状态与 `ticks` 水位；
+- PG 中 `equity_daily`（冻结只读）/ `equity_daily_env`（方案 A 新表）是否存在、行数、writer/cron 状态；
+- `klines` TW 1m 部分覆盖索引（`idx_klines_tw_1m_ts_code`）是否已创建且 valid；TW 1m `pg_retention` 是否正常删除（12-15/12-16 过期日）；
+- Track C 切换后的 OP-S3 清理（旧二进制/配置、旧线）是否完成；M7 recorder 当前运行状态；
+- 以上均需 `ops@infra` 只读确认并回填 `infra/docs/evidence/OPS.jsonl` 后，再更新本清单。
+
+## 4. 变更记录
+
+- 2026-12-31：第一轮盘点（M14，docs-only；item 242）——`README.md` 顶部 `last_verified` 块 + 结构树最小修正 + 本清单 + `PLAN.md` v0.17 / `TODO-M14.md`；不改代码/测试/schema/DDL，不 ssh/不部署/不 push。

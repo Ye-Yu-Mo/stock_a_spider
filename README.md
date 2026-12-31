@@ -1,5 +1,13 @@
 # stock_a_spider
 
+> **last_verified: 2026-12-31（docs-only 盘点；以 PLAN/TODO 与下列真源为准）**
+>
+> - **计划/状态真源**：`PLAN.md` v0.17 —— M1–M8、M11–M13 已验收/提交；M10 planned（`klines` TW 1m P2 只读规划 v4）；M12 = R-CON-01 权益契约；M13 = G18 SUPERSEDED 标注；M14 = 本轮 docs-only 文档真源盘点。里程碑状态以 `mpt-workflow status` / PLAN/TODO 为准；下方章节为部署/配置/历史说明。
+> - **权益 DDL/契约（权威）**：`market_data/docs/equity-env-schema-20261230.md` §2（方案 A 新表 `stock_a_spider.equity_daily_env`）与 `market_data/docs/equity-read-interface-20261230.md`；旧表 `stock_a_spider.equity_daily` 冻结只读、不 ALTER。
+> - **SUPERSEDED 历史草案（禁止执行）**：`docs/equity-daily-env-schema.md`、`docs/sql/0003_equity_daily_env.sql`、`docs/sql/0003_equity_daily_env_rollback.sql`（G18，2026-12-31；仅历史/口径参考；SQL 含 fail-closed `RAISE EXCEPTION` 安全门，误执行即中止；不进 `migrations/`）。
+> - **真源清单与关键文档**：`docs/truth-inventory-20261231.md`（第一轮：file → last_verified → 状态 → 权威指针）；关键文档 `docs/a-online-frame-contract.md`（Track C 统一帧 schema=1 契约）、`docs/a-online-client.md`、`docs/a-online-recording.md`、`docs/klines-tw-1m-index.md`（M10 只读规划 v4；**生产状态待 ops 只读确认**）。本仓无 `docs/index.md`；文档入口 = 本块 + 真源清单 + `PLAN.md`。
+> - **未在本仓验证**：所有线上/生产事实（进程、cron、PG 行数、索引/DDL 是否已执行、retention 水位等）本轮未 ssh、未走 ops → 一律「待 ops 只读确认」。
+
 当前版本：`v0.7.0`
 
 [![CI](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml/badge.svg)](https://github.com/Ye-Yu-Mo/stock_a_spider/actions/workflows/ci.yml)
@@ -301,12 +309,14 @@ src/
 ├── db.rs              # psql 迁移 / 幂等写入 / 保留策略
 ├── frame.rs           # A 股在线统一帧编解码（43B 信封 + protobuf，schema=1）
 ├── shm.rs             # 本地 SHM ring v1（/dev/shm/trade-cn 读写）
+├── symbol.rs          # Symbol 构造与市场/周期字符串映射（v0.4.0）
 ├── symbol_table.rs    # trade-cn-symbols.json v1（interned u16 符号表）
 ├── kline.rs           # kline 聚合器
 ├── publisher.rs       # M6 SHM 发布器（符号表合并/统一帧编码/seq/finalized 追踪）
 ├── metrics.rs         # M8 cycle 指标文件（累计计数 + last_timeout，原子写）
 ├── pipeline.rs        # 拉取 → 发 SHM 帧 → 落库 → 聚合 主管道（含进度/协作停止）
 ├── scheduler.rs       # 交易时段调度
+├── lib.rs             # library 入口（frame/shm/symbol_table 等对外 API）
 └── main.rs            # 二进制入口
 ```
 
