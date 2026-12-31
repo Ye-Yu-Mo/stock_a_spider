@@ -1,5 +1,7 @@
 # Track C · A 股在线数据内网单源（设计）
 
+> **last_verified: 2026-12-31**（M15 docs 真源收口：仅头部标注与索引核对；正文未改，M4 设计/签核版）
+>
 > 2026-12-15 · plan@stock_a_spider。依据 `trade_system/docs/13-online-data-plan.md`、`docs/decisions.md` D101–D103、
 > `docs/10-modules.md` M2、`quant-core/docs/{qc-dist,market-shm,single-market-fetcher}.md`、
 > `market_data/docs/{tw-online-track-b,tw-online-frame-contract}.md`；盘点见 `docs/a-online-inventory.md`。

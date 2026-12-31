@@ -1,5 +1,7 @@
 # Track C · 2026-12-16 收盘后验收清单（ops 执行，main 批）
 
+> 状态：**historical**（2026-12-16 收盘后验收清单，已执行通过）；last_verified: 2026-12-31（M15 仅头部状态标注，正文未改）。验收记录见 `docs/a-online-activation.md` §5（W1/W1b/W2 通过）。
+>
 > 2026-12-16 · plan@stock_a_spider。依据 `docs/a-online-activation.md` §2/§6（OP-S2）、`docs/a-online-switch.md`、
 > `market_data/docs/online-export-retention.md`（M80）。**plan 不 ssh/不执行；ops 发 ops_request，main 批，ops_apply 执行。**
 > 交易日：**2026-12-16（周三）**；A 股收盘 **07:00 UTC / 15:00 CST**；台北自然日 `2026-12-16`。

@@ -1,5 +1,7 @@
 # Track C · M6 v3 激活失败复盘与 S1–S3 验收/切流清单
 
+> 状态：**historical**（M6 v3 失败复盘 + S1–S3 验收记录，含 12-22 M8 进展注记）；last_verified: 2026-12-31（M15 仅头部状态标注，正文未改）。后续 M8/M10 见 `PLAN.md` 对应章节。
+>
 > 2026-12-15 · plan@stock_a_spider。范围：M6 v0.7.0（`0df2cd9e`）激活、SHM/PG 单写、M7 五档 recorder、看门狗/锁继承、
 > v3 回滚库、切流收尾与 1 周回滚窗口。依据：`docs/a-online-switch.md`、`docs/a-online-track-c.md` §11、
 > `infra/docs/evidence/OPS.jsonl`（`op-mxz...`）、`infra/scripts/apply_online_track_c_m6_activate.sh`（v3）、

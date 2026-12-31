@@ -1,5 +1,7 @@
 # A 股在线统一帧契约提案（quote kind=6 扩展 / tick kind=7 扩展 / bar kind=8，schema=1）
 
+> **last_verified: 2026-12-31**（M15 docs 真源收口：仅头部标注与索引核对；正文未改，2026-12-15 签核版）
+>
 > 2026-12-15 · plan@stock_a_spider。依据 `trade_system/docs/13-online-data-plan.md` §2、D101–D103；
 > 对齐 `quant-core/docs/qc-dist.md`（43 字节信封）、`quant-core/docs/market-shm.md`、
 > `market_data/docs/tw-online-frame-contract.md`（Track B 已由 main 签核：**kind=6 quote、kind=7 tick**，

@@ -1,5 +1,7 @@
 # Track C — D103 切换 / 回滚 Runbook（ops 执行）
 
+> 状态：**historical**（D103 切换/回滚 runbook，2026-12-15 编写；切换已于 2026-12-16 验收，旧 1 周回滚窗已过）；last_verified: 2026-12-31（M15 仅头部状态标注，正文未改）。验收记录见 `docs/a-online-activation.md` §5 / `PLAN.md` §6.7–6.8；当前运行与 OP-S3 清理状态待 ops 只读确认。
+>
 > 2026-12-15 · plan@stock_a_spider / todo@stock_a_spider。适用：A 股在线统一帧 + 本地 SHM + 5 档录制
 > （M5–M7）。依据 `docs/a-online-track-c.md` §7/§9、`docs/a-online-frame-contract.md`、
 > `docs/a-online-recording.md`。**本文件只提供可直接执行的 runbook；本里程碑不部署、不 ssh、不改 cron。**

@@ -1,5 +1,7 @@
 # A 股在线数据只读盘点（Track C / D101–D103）
 
+> 状态：**historical**（M4 只读盘点快照，基于 2026-12-10 inventory/文档；**不是当前线上事实**）；last_verified: 2026-12-31（M15 仅头部状态标注，正文未改）。现行设计见 `docs/a-online-track-c.md`；线上事实以 `infra/inventory/` + ops 只读确认为准。
+>
 > 2026-12-15 · plan@stock_a_spider。**只读盘点，不改线上/不部署/不 ssh。**
 > 事实来源：本仓 `src/**`、`migrations/0001_init.sql`、`README.md`、`config.toml.example`、
 > `tests/**`；伞仓 `docs/{03-services,04-data,07-gotchas,08-issues,10-modules,13-online-data-plan,online-data-inventory}.md`；

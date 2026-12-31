@@ -1,5 +1,7 @@
 # Track C — A 股 5 档盘口每日录制（M7）
 
+> **last_verified: 2026-12-31**（M15 docs 真源收口：仅头部标注与索引核对；正文未改，M7 规格版）
+>
 > 2026-12-15 · plan@stock_a_spider / todo@stock_a_spider。实现：`scripts/trade_cn_book_recorder.py`（Python stdlib +
 > `duckdb` 写 zstd Parquet）；只读客户端：`python/trade_cn_shm.py`；契约：`docs/a-online-frame-contract.md`；
 > 设计依据：`docs/a-online-track-c.md` §4/§5/§7/§9；切换/回滚：`docs/a-online-switch.md`。

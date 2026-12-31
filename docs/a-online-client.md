@@ -1,5 +1,7 @@
 # A 股在线统一帧 / 本地 SHM 客户端使用说明（M5）
 
+> **last_verified: 2026-12-31**（M15 docs 真源收口：仅头部标注与索引核对；正文未改，M5 版）
+>
 > 对应：`docs/a-online-frame-contract.md`（schema=1，main + quant-core 2026-12-15 确认版）、
 > `quant-core/docs/market-shm.md` §1–§3（SHM v1）。实现：`src/frame.rs`、`src/symbol_table.rs`、
 > `src/shm.rs`、`python/trade_cn_shm.py`。测试向量：`tests/fixtures/trade_cn_vectors.json`。
