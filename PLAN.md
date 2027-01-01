@@ -1,6 +1,13 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> last_verified: 2027-01-01（v0.24；M24 P2 批次 1 已验收/已提交/已合并 `65f72f43`（lane commit `88e10a9d` + gate 修复 `6986ae34`；code baseline 更新为 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ 本文件 M1–M24 状态））+ M23 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；M16–M20 已合入）+ M22 权益新表 schema 命名校正（docs-only，OP-B 已建表 `public.equity_daily_env`）+ M21 文档基准 HEAD-agnostic 小修；生产/线上状态未验证的一律「待 ops 只读确认」）
+> last_verified: 2027-01-01（v0.25；M25 文档基线收口（docs-only，audit draw `20270101T074029Z-0081fb` FAIL-1）——代码基线 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ 本文件 M1–M25 状态）+ 收口只读 grep 断言（`docs/index.md` §0 规则 10）；M24 P2 批次 1 已验收/已提交/已合并 `65f72f43`（lane commit `88e10a9d` + gate 修复 `6986ae34`）+ M23 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；M16–M20 已合入）+ M22 权益新表 schema 命名校正（docs-only，OP-B 已建表 `public.equity_daily_env`）+ M21 文档基准 HEAD-agnostic 小修；生产/线上状态未验证的一律「待 ops 只读确认」）
+> v0.25 / 新增 M25（docs-only 文档基线收口；data-main 2027-01-01 派单；audit draw `20270101T074029Z-0081fb` FAIL-1）——
+> 事实：M24 已合并（`88e10a9d` → merge `65f72f43` → 收口 `5e1bd53`）；PLAN:3 已为 `65f72f43`，README:3 已由 main 同步 `65f72f43`/PLAN v0.24（commit 83f2d45），
+> 但 `docs/index.md:3` 仍写「代码基线 `813de0a`（M18 修复；merge `67437b7`）」与「PLAN.md M1–M23 状态」，且缺收口只读 grep 断言。
+> 本 M：① `docs/index.md:3` 同步为「代码基线 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` M1–M25 状态）」；
+> ② `docs/index.md` §0 规则 6 加 M24 注记 + 新增规则 10「收口自检只读 grep 断言：三处（README:3/docs/index:3/PLAN:3）代码基线一致且等于 main 第一父链最近非 docs-only 提交 sha（`git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`；plain 命令会取到 lane 内非合并提交 `88e10a9`，M24 merge 是 `65f72f43`）；收口时 grep 核验，不一致阻断/回填」+ evidence 落一条真实 grep 断言命令 exit 0；
+> ③ `docs/truth-inventory-20261231.md` 基线/清单行同步（含 TODO-M24/TODO-M25 行）；④ `PLAN.md` v0.25 + M25 行/节 + §5/§6/§7；`TODO-M25.md`（`tdd: false`）；`docs/evidence/M25.jsonl`；
+> 不改 M21/M23/M24 历史原文（仅加一句 M25 注记：M24 合并后基线 `65f72f43`）；`README.md` 不在 plan ACL（main 已改好 83f2d45，勿动）；不改代码/测试/配置/DDL，不 ssh/不部署/不 push。
 > v0.23 / 新增 M24（P2 backlog 批次 1，TDD lane；data-main 2027-01-01 派单）——仅 3 项小修，不做大重构（其余 P2 #8/#10/#12/#13/#14 保持登记不动）：
 > ① P2 #7 `src/publisher.rs` finalized 去重 `HashSet<(canonical, period, bar_start_ms)>` 只增不减 → finalized 发布时按 CN 自然日裁剪（保留当前 + 前 1 日：`bar_start_ms >= cn_day_start(ts_recv_ms) - DAY_MS`；窗口内去重语义不变）；
 > ② P2 #9 `src/pipeline.rs` seed 无脑用 `latest_quote` 恢复今日量基线（旧日 quote 污染今日首 tick 增量）→ 仅当 quote.ts 与 now 同 CN 自然日才 restore，否则跳过（今日首样本 delta=0）；
@@ -84,7 +91,7 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.22
+> 版本：v0.25
 > v0.22（2027-01-01）：新增 M23（docs-only 代码基线校正：M16–M20 合并后基线 `813de0a`（M18 修复；merge `67437b7`），校验 `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）；audit draw `20261231T223528Z-b03717` FAIL-1；M21 历史原文保留；README 由 main 同步）。
 > v0.21（2027-01-01）：新增 M22（docs-only schema 命名校正：权益新表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31 已建表）；item 365）。
 > v0.20（2027-01-01）：新增 M21（docs-only 文档基准 HEAD-agnostic 小修：`last_verified` 去 canonical HEAD 写死，改「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；audit item 341 FAIL-1）。
@@ -262,6 +269,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M22 | 权益新表 schema 命名校正：`public.equity_daily_env`（database `stock_a_spider`；docs-only；item 365） | OP-B `op-mybx7hkf-7b8b27`（2026-12-31T18:54:48Z exit 0）已建表；校正 `stock_a_spider.equity_daily_env` 误读为 `public.equity_daily_env`（database `stock_a_spider` / schema `public`：14 列 / PK (trade_date, env_class, env_sub, market, account) / 2 CHECK / 0 行；旧表 `public.equity_daily` 未动 218 行）；README（main Edit 同步）/truth-inventory/index/equity-daily-env-schema 头部/0003 SQL 注释/PLAN；不改代码/测试/DDL |
 | M23 | 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；docs-only；audit draw `20261231T223528Z-b03717` FAIL-1） | 修 M21/M22 陈旧基线「`ebbd4c7` 后仅 docs-only」：M16–M20 已合入（M16 `915224f`/`e8a6a68`、M17 `0663f6e`/`bea2351`、M18 `813de0a`/`67437b7`、M19 `cddd904`/`3af54d4`、M20 `2a27ff9`/`92409ad`），最新改码 `813de0a`，其后 `31adab8`/`dda4e1b`/`edfd1d1` docs-only，`git log --oneline 813de0a..HEAD -- src tests Cargo.toml Cargo.lock` 为空；README（main Edit 同步）/PLAN/index/truth-inventory 统一口径 + 校验命令；M21 历史原文保留；登记 P2 观察项（有效价谓词三处重复 → 抽 `valid_price` helper，不实现）；不改代码/测试 |
 | M24 | P2 批次 1 —— finalized 去重裁剪 + seed 量基线同日校验 + WaitUntil 分段待机（TDD；data-main 2027-01-01 派单） | P2 #7 `src/publisher.rs` finalized 集合只增不减 → finalized 发布时按 CN 日裁剪（保留当前 + 前 1 日；窗口内去重不变）；P2 #9 `src/pipeline.rs` seed 仅当最新 quote 与 now 同 CN 自然日才恢复量基线（否则今日首样本 tick delta=0）；P2 #11 `src/scheduler.rs` + `src/main.rs` WaitUntil 分段休眠（`IDLE_WAIT_SEGMENT=30s`，`idle_wait_duration`）+ 每段回 loop 顶部重查 config 热更新 + 待机日志降噪；新增 3 测试文件（`publisher_finalized_prune`/`pipeline_seed_volume` PG/`idle_wait_config`）；P2 #8/#10/#12/#13/#14 不动；**已提交/已合并 `65f72f43`**（lane commits `88e10a9d` + `6986ae34` / approvals ap-mycjl3mu-ef38d3 + ap-mycjqgkv-a09578；lane `stock_a_spider-M24-79913a` released；lane_merge local 回归 exit 0；post-merge closeout docs E10 exit 0；不 push/不部署） |
+| M25 | 文档基线收口（docs-only；audit draw `20270101T074029Z-0081fb` FAIL-1） | `docs/index.md:3` 同步「代码基线 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` M1–M25 状态）」；`docs/index.md` §0 规则 6 M24 注记 + 新增规则 10「收口自检只读 grep 断言」（三处 README:3/docs/index:3/PLAN:3 基线一致且等于 `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`；不一致阻断/回填）；truth-inventory 同步（含 TODO-M24/TODO-M25 行）；`PLAN.md` v0.25 + M25 行/节 + §5/§6/§7；`TODO-M25.md`（`tdd: false`）；`docs/evidence/M25.jsonl`（真实 grep 断言 exit 0）；`README.md` 已由 main 于 83f2d45 同步（plan 只读核对、不改）；M21/M23/M24 历史原文保留（加 M25 注记）；不改代码/测试/DDL |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -912,6 +920,32 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 > - 不做：P2 #8/#10/#12/#13/#14（保持登记）；不抽 `valid_price` helper；不改 `VolumeTracker`/`SerialCounter`/`LoopAction` 结构；不引新依赖；不改 README/docs/index/truth-inventory（closeout 另行评估）。
 > - **验收/合并记录（2027-01-01）**：已验收/已提交/已合并。已验收（plan，品味 🟢 好品味；致命问题 无）→ lane commit `88e10a9de367af51b8fd48477df576ed9c30df29`（approval ap-mycjl3mu-ef38d3；10 files / 711 insertions / 17 deletions）→ gate 修复 commit `6986ae348658a8cb7962d3faff9712e890ba47ec`（approval ap-mycjqgkv-a09578；仅 TODO-M24.md +7/-7：测试/回归命令改单行内联反引号 gate 格式 + 3 处收口注记）→ main `lane_merge local` merge `65f72f4327a49626db2a4ca728efa07fd77ff8f6`（lane `stock_a_spider-M24-79913a` released；回归命令 scoped `-p stock_a_spider` fmt/clippy/test + PG `pipeline_seed_volume --ignored` exit 0）→ plan docs-only closeout（本行/§/§6/§7 + `TODO-M24.md` 合并记录，E10 exit 0）。证据：`docs/evidence/M24.jsonl` E1–E3 red exit=101 → E4–E6 green exit=0 → E7/E8/E9 verify exit=0 → E10 closeout docs 自检 exit=0；冻结测试 sha 一致（idle f74df0c7 / pipeline 1a67bf8d / publisher 84e06400）。
 
+> （2027-01-01 M25 注记：M24 合并后代码基线为 `65f72f43`（M24 merge）；`git log --oneline 65f72f43..HEAD -- src tests Cargo.toml Cargo.lock` 为空；上文为 M24 当时记录，保留不改，见 § M25。）
+
+---
+
+### M25 — 文档基线收口（docs-only；audit draw `20270101T074029Z-0081fb` FAIL-1）
+
+> 2027-01-01 · data-main 派单（audit draw `20270101T074029Z-0081fb` FAIL-1，data-main 自审）；docs-only，`tdd: false`，phase P3。
+> **事实（git 只读复核）**：M24 已合并（lane commit `88e10a9d` → merge `65f72f43` → 收口 `5e1bd53`）；`PLAN.md:3` 已为 v0.24 代码基线 `65f72f43`；
+> `README.md:3` 已由 main 更新为 `65f72f43`/PLAN v0.24（commit `83f2d45`）；但 `docs/index.md:3` 仍写「代码基线 `813de0a`（M18 修复；merge `67437b7`）」与「`PLAN.md` M1–M23 状态」，
+> 且三处（README:3 / docs/index:3 / PLAN:3）缺收口只读 grep 断言。
+> `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock` = `65f72f4`（M24 merge）；plain `git log -1 --format=%h -- src tests Cargo.toml Cargo.lock` = `88e10a9`（lane 内非合并提交）；
+> `git log --oneline 65f72f43..HEAD -- src tests Cargo.toml Cargo.lock` 为空。
+> **方案（Linus：单一基线真源 + 可复跑断言，消除三处手写漂移）**：
+> 1. `docs/index.md:3` 同步为「代码基线 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` M1–M25 状态）」。
+> 2. `docs/index.md` §0 规则 6 加 M24 注记；新增规则 10「收口自检只读 grep 断言」：三处（README:3/docs/index:3/PLAN:3）代码基线一致且等于 main 第一父链最近非 docs-only 提交 sha
+>    （`git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`；经 lane merge 合入时 plain 命令会取到 lane 内提交 `88e10a9`，main 代码基线是 merge `65f72f43`，故必须带 `--first-parent`）；收口时 grep 核验，不一致阻断/回填。
+> 3. `docs/truth-inventory-20261231.md` 头部/清单行（README/PLAN/docs/index/TODO-M24/TODO-M25）同步 + §4 变更记录。
+> 4. `PLAN.md` v0.25 头/版本块 + M25 表行/节 + §5/§6/§7 + M24 一行 M25 注记；`TODO-M25.md`；`docs/evidence/M25.jsonl`（真实 grep 断言 exit 0）。
+
+- 交付物：`docs/index.md`、`docs/truth-inventory-20261231.md`、`PLAN.md`、`TODO-M25.md`、`docs/evidence/M25.jsonl`（`evidence_run`）。`README.md` 不在 plan ACL（main 已改好 `83f2d45`，勿动）。
+- 验收：三处（`README.md:3`/`docs/index.md:3`/`PLAN.md:3`）基线一致且等值于 `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`（`65f72f4` 前缀 = `65f72f43`）；`git log --oneline 65f72f43..HEAD -- src tests Cargo.toml Cargo.lock` 为空；
+  `docs/index.md` §0 规则 10 存在且含断言命令；索引表含 `TODO-M25.md`/`TODO-M24.md`，全部链接目标存在；`PLAN.md` 含 v0.25/M25 行/§/§5/§6/§7；M21/M23/M24 历史原文未改（仅加 M25 注记）；
+  无 `src/**`/`tests/**`/`Cargo.*`/`config.toml.example`/`migrations/**`/`python/**`/`deploy/**`/`docs/milestones/**`/既有 `docs/evidence/*` 改动；
+  `scope_check(M25)` PASS 且改动仅影响文件；只读 grep 断言 + `git diff --check` exit 0（`evidence_run` 记录）；不 ssh/不部署/不 push。
+- 不做：不改代码/测试/配置/schema/DDL；不动冻结 handoff 与既有 evidence 行；不重写 M21/M23/M24 历史原文；不改 `README.md`；不删文件；不碰其它仓。
+
 ---
 
 ## 5. 顺序与依赖
@@ -957,6 +991,9 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
     （M18 修复；merge `67437b7`），统一 README/`PLAN.md`/`docs/index.md` 口径 + §0 规则 6 示例 + 校验命令
     （`git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock` 应为空）；M21 历史原文保留不改；`README.md` 顶部块由 main 用 Edit 同步；
     不改代码/测试/DDL、不 ssh/不部署/不 push。
+17. **M25（2027-01-01，audit draw `20270101T074029Z-0081fb` FAIL-1）**：docs-only 文档基线收口——M24 合并后代码基线 `65f72f43`（M24 merge），
+    同步 `docs/index.md:3` + §0 规则 6 M24 注记 + 新增 §0 规则 10 收口只读 grep 断言（三处基线一致且等于 `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`）；
+    truth-inventory 同步（含 TODO-M24/TODO-M25 行）；`README.md` 已由 main 于 83f2d45 同步（plan 只读核对、不改）；不改代码/测试/DDL、不 ssh/不部署/不 push。
 
 ---
 
@@ -1006,6 +1043,9 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
     需另立 M 走 TDD，本轮不改代码）。另 audit P2 清单仍未随派单附原文，audit P2 项另批。
 14. **M24 P2 批次 1（2027-01-01）**：P2 #7/#9/#11 三项已完成并合并 canonical `65f72f43`（lane `stock_a_spider-M24-79913a` released；详见 § M24 与 `TODO-M24.md`）；其余 P2 #8/#10/#12/#13/#14 保持登记不动；
     代码基线随 merge 更新为 `65f72f43`（其后仅 docs-only 提交，HEAD 以 `git log -1` 为准）；不部署/不 ssh/不 push。
+15. **M25 文档基线收口（2027-01-01，audit draw `20270101T074029Z-0081fb` FAIL-1）**：`docs/index.md:3` 仍写 `813de0a`/M1–M23 状态，与 README:3/PLAN:3 的 `65f72f43` 不一致；
+    本 M 同步三处基线 + 新增 `docs/index.md` §0 规则 10 收口只读 grep 断言（`git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`；plain 命令会取到 lane 提交 `88e10a9`，main merge 为 `65f72f43`）；
+    `README.md` 不在 plan ACL，main 已改好 83f2d45（plan 只读核对）；`TODO-M25.md`；不涉及代码/DDL/部署。
 ---
 
 ## 7. 变更记录
@@ -1036,3 +1076,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.22 | 2027-01-01 | 新增 M23（docs-only；audit draw `20261231T223528Z-b03717` FAIL-1）：代码基线校正为 `813de0a`（M18 修复；merge `67437b7`）——`git log ebbd4c7..HEAD -- src tests Cargo.toml Cargo.lock` 实有 M16–M20 五个代码里程碑合并，最新改码 `813de0a`，其后 `31adab8`/`dda4e1b`/`edfd1d1` docs-only；统一 README/PLAN/`docs/index.md` 口径 + §0 规则 6 示例 + 校验（`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` 状态）；M21 历史原文保留；登记 P2 观察项（有效价谓词三处重复 → 抽 `valid_price` helper，不实现）；`README.md` 由 main 同步；`TODO-M23.md`；不改代码/测试/DDL/不 push |
 | v0.23 | 2027-01-01 | 新增 M24（P2 批次 1，TDD lane；data-main 2027-01-01 派单）：P2 #7 `src/publisher.rs` finalized 去重按 CN 日裁剪（保留当前 + 前 1 日；窗口内去重不变）；P2 #9 `src/pipeline.rs` seed 仅同 CN 自然日才恢复量基线（跨日首样本 delta=0）；P2 #11 `src/scheduler.rs` + `src/main.rs` WaitUntil 分段休眠（`IDLE_WAIT_SEGMENT=30s`/`idle_wait_duration`）+ 每段回 loop 顶部热更新 + 日志降噪；测试 `tests/publisher_finalized_prune.rs`、`tests/pipeline_seed_volume.rs`（PG ignored）、`tests/idle_wait_config.rs`；`TODO-M24.md`；P2 #8/#10/#12/#13/#14 不动；不改帧/SHM/表结构/配置结构/其它仓；不部署/不 ssh/不 push |
 | v0.24 | 2027-01-01 | M24 收口（docs-only closeout）：M24 已验收/已提交/已合并 `65f72f43`（lane commits `88e10a9d` + gate 修复 `6986ae34`；approvals ap-mycjl3mu-ef38d3 + ap-mycjqgkv-a09578；lane released；lane_merge local 回归 exit 0）；PLAN M24 行/§/§6 标合并 + 代码基线更新为 `65f72f43`；`TODO-M24.md` 增合并记录（含 3 处收口注记：D-3 及更早 finalized 重放去重不支持、契约 3 `next<=now→IDLE_WAIT_SEGMENT`、phase P2）；E10 docs 自检 exit 0；不改代码/测试/配置/DDL；不 push/不部署/不 ssh |
+| v0.25 | 2027-01-01 | 新增 M25（docs-only 文档基线收口；data-main 派单；audit draw `20270101T074029Z-0081fb` FAIL-1）：`docs/index.md:3` 代码基线由 `813de0a` 同步为 `65f72f43`（M24 merge；`git log --oneline 65f72f43..HEAD -- src tests Cargo.toml Cargo.lock` 为空）+ `PLAN.md` M1–M25 状态；`docs/index.md` §0 规则 6 加 M24 注记 + 新增规则 10「收口自检只读 grep 断言」（三处 README:3/docs/index:3/PLAN:3 基线一致且等于 `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`，不一致阻断/回填）；`docs/truth-inventory-20261231.md` 同步（含 TODO-M24/TODO-M25 行）；`TODO-M25.md`；`docs/evidence/M25.jsonl` 真实 grep 断言 exit 0；`README.md` 不在 plan ACL（main 已于 83f2d45 同步）；M21/M23/M24 历史原文保留（加 M25 注记：M24 合并后基线 `65f72f43`）；不改代码/测试/配置/DDL；不 push/不部署/不 ssh |
