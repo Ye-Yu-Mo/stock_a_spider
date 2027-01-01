@@ -254,6 +254,9 @@ impl Publisher {
             .unwrap_or(Period::Unspecified);
         let bar_start_ms = kline.ts.unwrap_or(0);
         let key = (canonical.clone(), period as i32 as u32, bar_start_ms);
+        if finalized && let Some(active) = self.active.as_mut() {
+            prune_finalized(&mut active.finalized, ts_recv_ms);
+        }
         if let Some(active) = self.active.as_ref()
             && active.finalized.contains(&key)
         {
@@ -361,6 +364,12 @@ impl Publisher {
             }
         }
     }
+}
+
+/// 裁剪 finalized 去重集合：只保留当前 CN 自然日 + 前 1 个 CN 自然日的 bar。
+fn prune_finalized(finalized: &mut HashSet<(String, u32, i64)>, now_ms: i64) {
+    let cutoff = crate::kline::cn_day_start(now_ms) - 86_400_000;
+    finalized.retain(|(_, _, bar_start_ms)| *bar_start_ms >= cutoff);
 }
 
 fn canonical_of(symbol: &Symbol) -> Result<String, PublisherError> {

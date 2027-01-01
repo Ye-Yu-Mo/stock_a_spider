@@ -290,7 +290,12 @@ impl Pipeline {
 
             if let Some(quote) = self.db.latest_quote(symbol).await? {
                 let volume = quote.volume.expect("quote volume present");
-                self.volumes.restore(symbol, day, volume);
+                // 仅同 CN 自然日的最新 quote 才可作为今日量基线；跨日旧量不得当今日基线。
+                if let Some(quote_ts) = quote.ts
+                    && quote_day_matches(now, quote_ts)
+                {
+                    self.volumes.restore(symbol, day, volume);
+                }
             }
         }
 
