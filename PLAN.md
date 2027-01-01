@@ -1,6 +1,10 @@
 # PLAN: stock_a_spider — A 股实时行情抓取
 
-> last_verified: 2027-01-01（v0.25；M25 文档基线收口（docs-only，audit draw `20270101T074029Z-0081fb` FAIL-1）——代码基线 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ 本文件 M1–M25 状态）+ 收口只读 grep 断言（`docs/index.md` §0 规则 10）；M24 P2 批次 1 已验收/已提交/已合并 `65f72f43`（lane commit `88e10a9d` + gate 修复 `6986ae34`）+ M23 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；M16–M20 已合入）+ M22 权益新表 schema 命名校正（docs-only，OP-B 已建表 `public.equity_daily_env`）+ M21 文档基准 HEAD-agnostic 小修；生产/线上状态未验证的一律「待 ops 只读确认」）
+> last_verified: 2027-01-01（v0.26；新增 M26 启动 seed 补 finalize 上一归期 bar + `valid_price`/`cn_day_start` helper 抽取立项（TDD；P2；audit draw `20270101T125525Z-8ca548` FAIL-2；docs-only 立项）+ M25 文档基线收口（docs-only，audit draw `20270101T074029Z-0081fb` FAIL-1）——代码基线 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ 本文件 M1–M26 状态）+ 收口只读 grep 断言（`docs/index.md` §0 规则 10）；M24 P2 批次 1 已验收/已提交/已合并 `65f72f43`（lane commit `88e10a9d` + gate 修复 `6986ae34`）+ M23 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；M16–M20 已合入）+ M22 权益新表 schema 命名校正（docs-only，OP-B 已建表 `public.equity_daily_env`）+ M21 文档基准 HEAD-agnostic 小修；生产/线上状态未验证的一律「待 ops 只读确认」）
+> v0.26 / 新增 M26（启动 seed 补 finalize 上一归期 bar；TDD lane；P2；broker-main 定时审核 draw `20270101T125525Z-8ca548` **FAIL-2**，Proxy 21:0x CST handoff `msg_7d04adb4f5d2`；item 543 FAIL-2；docs-only 立项，不影响已发结论、不阻 01-04 GO）——
+> 缺口：重启跨分钟/跨日边界后旧 bar 只留 `finalized=false`、永不发 `finalized=true` 帧（`src/db.rs:302-305` 启动 seed 只装载 `record.ts == 当前 bar`；`src/kline.rs:162-198` feed rollover 只作用内存聚合器；`src/pipeline.rs:314-326` finalize_day 只收内存 bar；`src/scheduler.rs:29,49,67-69` `last_finalize_day` 仅内存；PG 不丢行，影响 SHM 封口帧/下游；违 `docs/a-online-frame-contract.md:130-133`）。
+> 方案 A（推荐）：启动 `seed_at(now)` 时对 PG 中上一归期 stale bar（`ts < bar_start_for(period, now)`）补发 `finalized=true`（只读 PG、不改 DDL/schema；当前行 guard 跳过已 rollover 的上一 bar；同进程/同 epoch 去重；跨 epoch 每启动至多 1 帧重述）；附 `valid_price`/`cn_day_start(_for_date)` helper 抽取（行为零变化）；备选 B（仅文档化，不推荐）留作对照。
+> 测试（实现时）：`tests/startup_finalize_recovery.rs`（PG ignored）、`tests/valid_price_helper.rs`（非 PG）；影响文件 `src/{db,kline,pipeline,publisher,main}.rs`、`docs/a-online-frame-contract.md`（收口注记）；`TODO-M26.md`；不改 DDL/schema/帧 schema=1/config/CLI/equity；不部署/不 ssh/不 push。
 > v0.25 / 新增 M25（docs-only 文档基线收口；data-main 2027-01-01 派单；audit draw `20270101T074029Z-0081fb` FAIL-1）——
 > 事实：M24 已合并（`88e10a9d` → merge `65f72f43` → 收口 `5e1bd53`）；PLAN:3 已为 `65f72f43`，README:3 已由 main 同步 `65f72f43`/PLAN v0.24（commit 83f2d45），
 > 但 `docs/index.md:3` 仍写「代码基线 `813de0a`（M18 修复；merge `67437b7`）」与「PLAN.md M1–M23 状态」，且缺收口只读 grep 断言。
@@ -91,7 +95,7 @@
 > 收尾 ops 切换/回滚清单（`docs/a-online-switch.md`）。A 股在线内网单源、统一协议帧/SHM 分发、
 > PG 7 天热库与每日 Parquet 收口，详见 `docs/a-online-inventory.md`、
 > `docs/a-online-track-c.md`、`docs/a-online-frame-contract.md`。
-> 版本：v0.25
+> 版本：v0.26
 > v0.22（2027-01-01）：新增 M23（docs-only 代码基线校正：M16–M20 合并后基线 `813de0a`（M18 修复；merge `67437b7`），校验 `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）；audit draw `20261231T223528Z-b03717` FAIL-1；M21 历史原文保留；README 由 main 同步）。
 > v0.21（2027-01-01）：新增 M22（docs-only schema 命名校正：权益新表 `public.equity_daily_env`（database `stock_a_spider` / schema `public`；OP-B `op-mybx7hkf-7b8b27` 2026-12-31 已建表）；item 365）。
 > v0.20（2027-01-01）：新增 M21（docs-only 文档基准 HEAD-agnostic 小修：`last_verified` 去 canonical HEAD 写死，改「代码基线 `ebbd4c7`；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` 与 `PLAN.md` M1–M21 状态」；audit item 341 FAIL-1）。
@@ -270,6 +274,7 @@ stock_a_spider_pg`、`restart: unless-stopped`、healthcheck 5s/3s/10retries、v
 | M23 | 代码基线校正为 `813de0a`（M18 修复；merge `67437b7`；docs-only；audit draw `20261231T223528Z-b03717` FAIL-1） | 修 M21/M22 陈旧基线「`ebbd4c7` 后仅 docs-only」：M16–M20 已合入（M16 `915224f`/`e8a6a68`、M17 `0663f6e`/`bea2351`、M18 `813de0a`/`67437b7`、M19 `cddd904`/`3af54d4`、M20 `2a27ff9`/`92409ad`），最新改码 `813de0a`，其后 `31adab8`/`dda4e1b`/`edfd1d1` docs-only，`git log --oneline 813de0a..HEAD -- src tests Cargo.toml Cargo.lock` 为空；README（main Edit 同步）/PLAN/index/truth-inventory 统一口径 + 校验命令；M21 历史原文保留；登记 P2 观察项（有效价谓词三处重复 → 抽 `valid_price` helper，不实现）；不改代码/测试 |
 | M24 | P2 批次 1 —— finalized 去重裁剪 + seed 量基线同日校验 + WaitUntil 分段待机（TDD；data-main 2027-01-01 派单） | P2 #7 `src/publisher.rs` finalized 集合只增不减 → finalized 发布时按 CN 日裁剪（保留当前 + 前 1 日；窗口内去重不变）；P2 #9 `src/pipeline.rs` seed 仅当最新 quote 与 now 同 CN 自然日才恢复量基线（否则今日首样本 tick delta=0）；P2 #11 `src/scheduler.rs` + `src/main.rs` WaitUntil 分段休眠（`IDLE_WAIT_SEGMENT=30s`，`idle_wait_duration`）+ 每段回 loop 顶部重查 config 热更新 + 待机日志降噪；新增 3 测试文件（`publisher_finalized_prune`/`pipeline_seed_volume` PG/`idle_wait_config`）；P2 #8/#10/#12/#13/#14 不动；**已提交/已合并 `65f72f43`**（lane commits `88e10a9d` + `6986ae34` / approvals ap-mycjl3mu-ef38d3 + ap-mycjqgkv-a09578；lane `stock_a_spider-M24-79913a` released；lane_merge local 回归 exit 0；post-merge closeout docs E10 exit 0；不 push/不部署） |
 | M25 | 文档基线收口（docs-only；audit draw `20270101T074029Z-0081fb` FAIL-1） | `docs/index.md:3` 同步「代码基线 `65f72f43`（M24 merge；其后仅 docs-only 提交，HEAD 以 `git log -1` 为准；校验：`git rev-parse HEAD` + `git log --oneline <base>..HEAD -- src tests Cargo.toml Cargo.lock`（应为空）+ `PLAN.md` M1–M25 状态）」；`docs/index.md` §0 规则 6 M24 注记 + 新增规则 10「收口自检只读 grep 断言」（三处 README:3/docs/index:3/PLAN:3 基线一致且等于 `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`；不一致阻断/回填）；truth-inventory 同步（含 TODO-M24/TODO-M25 行）；`PLAN.md` v0.25 + M25 行/节 + §5/§6/§7；`TODO-M25.md`（`tdd: false`）；`docs/evidence/M25.jsonl`（真实 grep 断言 exit 0）；`README.md` 已由 main 于 83f2d45 同步（plan 只读核对、不改）；M21/M23/M24 历史原文保留（加 M25 注记）；不改代码/测试/DDL |
+| M26 | 重启跨分钟/跨日边界后旧 bar 补发 `finalized=true` + `valid_price`/`cn_day_start` helper 抽取（TDD；P2；audit draw `20270101T125525Z-8ca548` FAIL-2；docs-only 立项） | 缺口：重启后 `src/db.rs:302-305` 只 seed `record.ts == 当前 bar`，上一归期旧 bar 只留 `finalized=false`、永不发 `finalized=true` 帧（feed/finalize_day 只作用内存聚合器，`scheduler.last_finalize_day` 仅内存；PG 不丢行；违 `docs/a-online-frame-contract.md:130-133`）。方案 A（推荐）：启动 `seed_at(now)` 时对 PG 最新 stale 行（`ts < bar_start_for(period, now)`）补发一次 `finalized=true`（值取 PG 现有行；只读 PG 不写 PG；当前行 guard 跳过已 rollover 的上一 bar；同进程/同 epoch 去重；跨 epoch 每启动每 `(symbol, period)` 至多 1 帧重述；多日缺失只补最新一行不造行）；附 `valid_price` 三处重复谓词抽取 + `cn_day_start_for_date`（main `day_start_epoch_ms` 复用，行为零变化）；备选 B 仅文档化（不推荐）。测试：`tests/startup_finalize_recovery.rs`（PG ignored）、`tests/valid_price_helper.rs`（非 PG）；影响 `src/{db,kline,pipeline,publisher,main}.rs`、`docs/a-online-frame-contract.md`（收口注记）；不改 DDL/schema/帧 schema=1/config 结构/CLI/equity；不部署/不 ssh/不 push |
 
 ### M1 — v0.4.1 合入 main 与部署资产收口
 
@@ -948,6 +953,35 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 
 ---
 
+### M26 — 重启跨分钟/跨日边界后旧 bar 补发 `finalized=true` + `valid_price`/`cn_day_start` helper 抽取（TDD；P2）
+
+> 2027-01-01 · broker-main 定时审核 draw `20270101T125525Z-8ca548` **FAIL-2**（Proxy 21:0x CST handoff `msg_7d04adb4f5d2`；item 543 FAIL-2）；docs-only 立项，`tdd: true`，`phase: P2`；不影响已发结论、不阻 01-04 GO。
+> **事实（读码，canonical HEAD `887d8b7`；代码基线 `65f72f43`）**：
+> - `src/db.rs:290-312` `load_current_klines`：启动 seed 只取各 (symbol, period) 最新一行（`db.rs:252-287`），`db.rs:302` `expected = bar_start_for(period, now)`，`db.rs:303-305` `record.ts != expected` 直接跳过 → 只 seed「当前窗口」bar。
+> - `src/pipeline.rs:282-310` `seed_at`：`load_current_klines` 结果只 `aggregator.seed`（303-308），对上一归期未收口 bar 无处理。
+> - `src/kline.rs:162-198` `feed`：rollover finalize 只作用于内存聚合器（183-190）；重启后旧 bar 不在内存 → 永不被 feed 收口。
+> - `src/pipeline.rs:314-326` `finalize_day`：只收内存聚合器 `finalize_day_with_symbols`（`src/kline.rs:213-245`；due 判据 273-281）→ 发 `finalized=true` 帧并 upsert PG；重启后旧归期 bar 不在内存 → 永不封口。
+> - `src/scheduler.rs:29,49,67-69` `last_finalize_day` 仅内存；重启后只对当前交易日 ≥ 收盘边界触发 `finalize_day(当前 day)`。
+> - `src/main.rs:111` 启动只 `pipeline.seed()` 一次；`main.rs:236-255` Close 分支只收当前内存 bar。
+> - `src/pipeline.rs:431-473` 每轮 cycle 把 active bar 以 `finalized=false` 发帧（445-450）并 `persist_cycle` upsert PG（`src/db.rs:188-206`）→ PG 行不丢但无 finalized 标记列（不改 DDL）。
+> - **违约条款** `docs/a-online-frame-contract.md:130-133`：「边界/finalize 后发 `finalized=true` 的最终帧…producer 不得再发同 bar 帧；producer 需记录已 finalized 的 `(symbol, period, bar_start_ms)` 集合（内存/seed）以避免 close/restart 后重发」。
+> **缺口**：停机跨分钟/跨日（跨周/跨月同）边界重启后，最后归期 bar 只留 `finalized=false`，永不发 `finalized=true` 帧；PG 行在但 SHM kind=8 下游（quant-core 等）收不到封口帧；多日缺失每 (symbol, period) 缺最新一行封口。
+> **方案 A（推荐，本 M 实现；不改 DDL/schema）**：`seed_at(now)` 同时识别 PG 最新 stale 行（`record.ts < bar_start_for(period, now)`；含 M1–D1/W1/Month1）；
+> 对每个 stale 行在 seed 当前 bar 之后发一次 `finalized=true` 帧（值取 PG 现有行，`ts_recv_ms = now`；不写 PG、不 seed 聚合器）。
+> 边界：① **当前行 rollover guard**——同 (symbol, period) 已有 current bar 被 seed 时跳过 stale（当前行存在 ⇒ 上一归期 bar 已在同 cycle/同事务 rollover finalize 或已被上次启动恢复封口），避免同分钟/跨分钟正常重启重复帧；
+> ② **同进程/同 epoch 去重**——复用 `publisher.publish_bar` 的 `active.finalized` 集合（`src/publisher.rs:234-274`），每 (symbol, period) 每启动至多 1 帧，不重放更深历史；
+> ③ **跨 epoch 重述边界**——PG 无 finalized 标记列，无法区分「干净收盘已 finalize 后重启」与「崩溃未 finalize」；无当前行 guard 时（典型：次日开盘前重启）启动补发在新 epoch 重述 1 次 `finalized=true`（同 `bar_start_ms`/同值；旧 epoch 已随 M16 epoch 递增清环），每启动每 (symbol, period) ≤1 帧、不放大；消费者按 `bar_start_ms` 覆盖语义得一致终值。该边界写入 `docs/a-online-frame-contract.md` §3.2 注记（plan 收口时）；
+> ④ **多日缺失**——只补最新一行（最后 active 日 D），不为缺失日造行/造帧，帧数上界 symbols × periods；
+> ⑤ **PG 行不丢/不重复**——恢复只读 PG → 发 SHM，0 INSERT/UPDATE/DELETE。
+> **顺带 helper（行为零变化）**：`valid_price(Option<f64>) -> bool` 替换三处重复谓词（`src/kline.rs:166-167`、`src/pipeline.rs:406-409`、`src/publisher.rs:416`）；`cn_day_start` 提升 `pub` + 新增 `cn_day_start_for_date(NaiveDate)` 供 `src/main.rs:17-24 day_start_epoch_ms` 复用（scheduler/source CN offset 重复仅登记观察，不扩大重构）。
+> **备选 B（不推荐，仅对照）**：只在契约文档化「重启窗口缺 finalize 帧」不改代码——不修复 SHM 封口帧；如 quant-core 明确接受读 PG 兜底可由 main 决策另议。
+> - 交付物：`src/db.rs`、`src/pipeline.rs`、`src/kline.rs`、`src/publisher.rs`、`src/main.rs`、`tests/startup_finalize_recovery.rs`（PG ignored）、`tests/valid_price_helper.rs`（非 PG）、`docs/a-online-frame-contract.md`（收口注记）、`TODO-M26.md`、`docs/evidence/M26.jsonl`、`docs/milestones/M26/handoff.md`。
+> - 验收：两测试文件红→绿（red 必失败、green/verify exit 0）；scoped 回归命令（§4；`-p stock_a_spider`；build.lock **目录票队列** + df≥15Gi + 共享 `CARGO_TARGET_DIR` + `touch src/lib.rs` + 断言 `Compiling stock_a_spider` + 产物 mtime + 无 `cargo clean`；含 PG `startup_finalize_recovery --ignored`）exit 0；`scope_check(M26)` PASS；仅影响文件；不改 DDL/schema/帧 schema=1/SHM 布局/config 结构/CLI/equity/其它仓；不部署/不 ssh/不 push。
+> - 不做：不改 DDL/加 finalized 列/持久化 finalized 水位（另立 M）；不重放多日历史 bar；不改 `finalize_day` W1/Month1 排除（M17）/price 校验（M18）/超时（M19）/东财并发（M20）/finalized 裁剪+seed 量基线+WaitUntil 分段（M24）；不扩大重构 scheduler/source CN offset；不动 `README.md`/`docs/index.md`/truth-inventory（计划 closeout 另提；README 由 main 同步）。
+> - 状态：**planned（docs-only 立项，2027-01-01；`TODO-M26.md`）**——待 test red → todo green → test verify → plan 验收 → data-main 批准 commit；不 push。
+
+---
+
 ## 5. 顺序与依赖
 
 1. **M1** 必须先行：它决定 main 上是否有正确部署资产；M2 的改动也需要一条可信的
@@ -994,6 +1028,10 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 17. **M25（2027-01-01，audit draw `20270101T074029Z-0081fb` FAIL-1）**：docs-only 文档基线收口——M24 合并后代码基线 `65f72f43`（M24 merge），
     同步 `docs/index.md:3` + §0 规则 6 M24 注记 + 新增 §0 规则 10 收口只读 grep 断言（三处基线一致且等于 `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`）；
     truth-inventory 同步（含 TODO-M24/TODO-M25 行）；`README.md` 已由 main 于 83f2d45 同步（plan 只读核对、不改）；不改代码/测试/DDL、不 ssh/不部署/不 push。
+18. **M26（2027-01-01，audit draw `20270101T125525Z-8ca548` FAIL-2；item 543；docs-only 立项）**：重启跨分钟/跨日边界后旧 bar 补发 `finalized=true`
+    （启动 `seed_at` 对 PG 最新 stale 行补 finalize：只读 PG、当前行 guard、同进程/同 epoch 去重、跨 epoch 每启动 ≤1 帧重述、多日缺失只补最新一行）；
+    顺带抽 `valid_price` + `cn_day_start_for_date` helper（行为零变化）；TDD lane（`tests/startup_finalize_recovery.rs` PG ignored、`tests/valid_price_helper.rs` 非 PG）；
+    不改 DDL/schema/帧 schema=1/config/CLI/equity；不部署/不 ssh/不 push；不影响已发结论、不阻 01-04 GO。
 
 ---
 
@@ -1046,6 +1084,13 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 15. **M25 文档基线收口（2027-01-01，audit draw `20270101T074029Z-0081fb` FAIL-1）**：`docs/index.md:3` 仍写 `813de0a`/M1–M23 状态，与 README:3/PLAN:3 的 `65f72f43` 不一致；
     本 M 同步三处基线 + 新增 `docs/index.md` §0 规则 10 收口只读 grep 断言（`git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`；plain 命令会取到 lane 提交 `88e10a9`，main merge 为 `65f72f43`）；
     `README.md` 不在 plan ACL，main 已改好 83f2d45（plan 只读核对）；`TODO-M25.md`；不涉及代码/DDL/部署。
+16. **M26 重启旧 bar 补 finalize 立项（2027-01-01，audit draw `20270101T125525Z-8ca548` FAIL-2；item 543）**：docs-only 立项（`TODO-M26.md`，`tdd: true`，P2；不影响已发结论、不阻 01-04 GO）；
+    方案 A 推荐：`seed_at` 对 PG 最新 stale 行补发 `finalized=true`（只读 PG、当前行 guard、同进程/epoch 去重、跨 epoch ≤1 帧重述、多日缺失只补最新一行），备选 B 仅文档化；
+    顺带 `valid_price`/`cn_day_start_for_date` helper 抽取；实现 lane 后续由 test/todo 推进；不改 DDL/schema/帧 schema=1/config/CLI/equity；不部署/不 ssh/不 push；
+    `README.md` 顶部块（PLAN v0.25→v0.26、M26）由 main 用 Edit 同步（`TODO-M26.md` §7 给精确口径）。
+17. **cargo lane build.lock 目录票规则（2027-01-01 17:05 CST 广播 + 21:05 CST 判死票口径；M26 `TODO-M26.md` §4 落文）**：队列票一律 `mkdir` 目录票（20 位零填充 epoch 时间戳-pid；禁 0 字节文件票；同一票重试；仅队首取锁；`trap` 释放；不删他人票/锁）；
+    判活 waiter 必须 `pgrep -fl "<票全名>"` 或查进程 command 含票名（不能只看票后缀 pid）；清死票仅 proxy/main 确认无进程引用后精确 `rmdir`；
+    新进程用新票（微秒时间戳-pid，不跨进程复用旧 pid 票名）；shared-build：共享 `CARGO_TARGET_DIR` + `touch` 源 + 断言 `Compiling <pkg>` + 产物 mtime 更新 + 无 `cargo clean` + 单命令超时（fmt 120s / clippy all-targets 1800s / test 2400s / PG 1200s）+ df≥15Gi。
 ---
 
 ## 7. 变更记录
@@ -1077,3 +1122,4 @@ CHANGELOG 有 0.4.1；ops 在非交易时段完成"停 PG → start.sh → 容�
 | v0.23 | 2027-01-01 | 新增 M24（P2 批次 1，TDD lane；data-main 2027-01-01 派单）：P2 #7 `src/publisher.rs` finalized 去重按 CN 日裁剪（保留当前 + 前 1 日；窗口内去重不变）；P2 #9 `src/pipeline.rs` seed 仅同 CN 自然日才恢复量基线（跨日首样本 delta=0）；P2 #11 `src/scheduler.rs` + `src/main.rs` WaitUntil 分段休眠（`IDLE_WAIT_SEGMENT=30s`/`idle_wait_duration`）+ 每段回 loop 顶部热更新 + 日志降噪；测试 `tests/publisher_finalized_prune.rs`、`tests/pipeline_seed_volume.rs`（PG ignored）、`tests/idle_wait_config.rs`；`TODO-M24.md`；P2 #8/#10/#12/#13/#14 不动；不改帧/SHM/表结构/配置结构/其它仓；不部署/不 ssh/不 push |
 | v0.24 | 2027-01-01 | M24 收口（docs-only closeout）：M24 已验收/已提交/已合并 `65f72f43`（lane commits `88e10a9d` + gate 修复 `6986ae34`；approvals ap-mycjl3mu-ef38d3 + ap-mycjqgkv-a09578；lane released；lane_merge local 回归 exit 0）；PLAN M24 行/§/§6 标合并 + 代码基线更新为 `65f72f43`；`TODO-M24.md` 增合并记录（含 3 处收口注记：D-3 及更早 finalized 重放去重不支持、契约 3 `next<=now→IDLE_WAIT_SEGMENT`、phase P2）；E10 docs 自检 exit 0；不改代码/测试/配置/DDL；不 push/不部署/不 ssh |
 | v0.25 | 2027-01-01 | 新增 M25（docs-only 文档基线收口；data-main 派单；audit draw `20270101T074029Z-0081fb` FAIL-1）：`docs/index.md:3` 代码基线由 `813de0a` 同步为 `65f72f43`（M24 merge；`git log --oneline 65f72f43..HEAD -- src tests Cargo.toml Cargo.lock` 为空）+ `PLAN.md` M1–M25 状态；`docs/index.md` §0 规则 6 加 M24 注记 + 新增规则 10「收口自检只读 grep 断言」（三处 README:3/docs/index:3/PLAN:3 基线一致且等于 `git log -1 --first-parent --format=%h -- src tests Cargo.toml Cargo.lock`，不一致阻断/回填）；`docs/truth-inventory-20261231.md` 同步（含 TODO-M24/TODO-M25 行）；`TODO-M25.md`；`docs/evidence/M25.jsonl` 真实 grep 断言 exit 0；`README.md` 不在 plan ACL（main 已于 83f2d45 同步）；M21/M23/M24 历史原文保留（加 M25 注记：M24 合并后基线 `65f72f43`）；不改代码/测试/配置/DDL；不 push/不部署/不 ssh |
+| v0.26 | 2027-01-01 | 新增 M26（docs-only 立项；TDD；P2；broker-main 定时审核 draw `20270101T125525Z-8ca548` FAIL-2；Proxy 21:0x CST handoff `msg_7d04adb4f5d2`；item 543 FAIL-2）：重启跨分钟/跨日边界后旧 bar 只留 `finalized=false`、永不发 `finalized=true` 帧（`src/db.rs:302-305` 只 seed 当前 bar；feed/finalize_day 只作用内存聚合器；`scheduler.last_finalize_day` 仅内存；PG 不丢行；违 `docs/a-online-frame-contract.md:130-133`）；方案 A 推荐：启动 `seed_at` 对 PG 最新 stale 行（`ts < bar_start_for(period, now)`）补发一次 `finalized=true`（只读 PG 不写 PG；当前行 guard 跳过已 rollover；同进程/同 epoch 去重；跨 epoch 每启动每 `(symbol, period)` ≤1 帧重述；多日缺失只补最新一行不造行）；备选 B 仅文档化（不推荐）；顺带 `valid_price` 三处重复谓词抽取 + `cn_day_start_for_date`（main `day_start_epoch_ms` 复用，行为零变化）；测试 `tests/startup_finalize_recovery.rs`（PG ignored）+ `tests/valid_price_helper.rs`（非 PG）；`TODO-M26.md`；`docs/index.md`/`docs/truth-inventory-20261231.md` 同步（`PLAN.md` M1–M26 状态）；cargo lane 记入 build.lock 目录票队列规则 + 21:05 判死票口径；不改代码/测试/DDL/schema/帧格式/config/CLI/equity；不 push/不部署/不 ssh；不影响已发结论、不阻 01-04 GO |
