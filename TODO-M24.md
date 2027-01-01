@@ -2,7 +2,7 @@
 sha: 4740058642713d83deec1576d3e085eb329ac768
 status: accepted
 tdd: true
-phase: P3
+phase: P2
 ---
 
 # TODO-M24: P2 批次 1 —— finalized 去重裁剪 + seed 量基线同日校验 + WaitUntil 分段待机（TDD）
@@ -36,6 +36,7 @@ phase: P3
     3. 回到 `ts_recv_ms = now` 再 publish 第 1 步那条 D-3 finalized bar → **`written==true`**（旧 key 已被裁剪；未裁剪时为 `false` → red）。
     4. 再次 publish 今天 bar → 仍 `written==false`（当前日保留）。
   - 测试构造：`Publisher::new(&config)`（`shm.enabled=true`，tmp root，watchlist `560010`，periods 含 `1m`/`1d` + `shm.slot_count=16`/`slot_size=2048`，参考 `tests/shm_publish_integration.rs` / `tests/price_guard.rs`）；`Kline` 用 `Period::M1 as i32` / `Period::D1 as i32`；symbol 用 `stock_a_spider::symbol::symbol(Market::A, "560010")`。
+- **已知限制（收口注记）**：裁剪窗口外的 finalized bar（D-3 及更早）**不支持重放去重**——内存集合只保留当前 + 前 1 个 CN 自然日，旧 key 被 prune 后同一 bar 再以 `finalized=true` 发布会被再次写出；生产只发近实时 bar（`finalize_day` 只重试当日、W1/Month1 finalized 由 rollover 单次发出），该边界可接受。
 
 ### 契约 2 — P2 #9 `pipeline.rs` seed 仅在同 CN 自然日才恢复 tick 量基线
 
@@ -63,7 +64,7 @@ phase: P3
   1. `src/scheduler.rs` 新增公开（lib 可测）：
      - `pub const IDLE_WAIT_SEGMENT: std::time::Duration = std::time::Duration::from_secs(30);`
      - `pub fn idle_wait_duration(next: NaiveDateTime, now: NaiveDateTime) -> std::time::Duration`：
-       `(next - now).to_std()` 为 `Ok(wait)` → 返回 `wait.min(IDLE_WAIT_SEGMENT)`；`Err(_)`（`next < now`，时钟回拨/已过期）→ 返回 `IDLE_WAIT_SEGMENT`（保持既有 30s 退避，不忙等）。
+       `(next - now).to_std()` 为 `Ok(wait)` 且 `!wait.is_zero()` → 返回 `wait.min(IDLE_WAIT_SEGMENT)`；`Err(_)` 或 `wait.is_zero()`（`next <= now`，时钟回拨/已到期）→ 返回 `IDLE_WAIT_SEGMENT`（保持既有 30s 退避，不忙等；验收 A3 断言 `next == now` 返回 `IDLE_WAIT_SEGMENT`）。
      - 注意 `scheduler.rs` 顶部已 `use chrono::Duration`；std 的 Duration 需显式写 `std::time::Duration`（或用别名）。
   2. `src/main.rs` `LoopAction::WaitUntil(next)` 分支：`let wait = idle_wait_duration(next, now);` 仅 `tokio::time::sleep(wait).await`（≤ 30s 一段），不再睡整个 `next - now`。随后循环自然回到 `loop` 顶部 → 下一轮立即执行既有 `config_mtime` 热更新检查（`reload_from_path` 成功则 `apply_runtime_config` + info 日志）并重新 `session.next_action(cn_now(), ...)`（仍在待机 → 下一段；到达交易窗口 → `RunCycle` / `Close`）。
   3. 日志降噪：`loop` 外新增 `let mut idle_logged_next: Option<NaiveDateTime> = None;`（`NaiveDateTime` 从 chrono 引入）；`WaitUntil` 分支仅当 `idle_logged_next != Some(next)` 时记一次 info「非交易时段，待机」，字段沿用 `next_trading_start = %next`、`wait_secs = (next - now).to_std().unwrap_or_default().as_secs()`（总剩余秒数）并加 `segment_secs = IDLE_WAIT_SEGMENT.as_secs()`，然后 `idle_logged_next = Some(next)`；避免周末每 30s 刷一行日志。
@@ -120,11 +121,10 @@ phase: P3
 
 ## 4. 测试计划
 
-- **测试命令**（非 PG，red/green/verify）：
-  `cargo test -p stock_a_spider --locked --test publisher_finalized_prune --test idle_wait_config`
-- **测试命令**（PG，需 `TEST_DATABASE_URL`；red/green/verify）：
-  `TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test pipeline_seed_volume -- --ignored --test-threads=1`
-- **回归命令**（scoped `-p stock_a_spider`，绝不用 `--all`/`--workspace`；`lane_merge` 在合并后、提交前原样运行；含 build.lock / df≥15Gi / 共享 `CARGO_TARGET_DIR` / 指纹污染缓解 `touch src/lib.rs`）：
+- **测试命令**: `cargo test -p stock_a_spider --locked --test publisher_finalized_prune --test idle_wait_config`
+- PG 测试命令（需 `TEST_DATABASE_URL`；red/green/verify）: `TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test pipeline_seed_volume -- --ignored --test-threads=1`
+- **回归命令**: `LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_TARGET_DIR=/Users/jasxu/Documents/trade_system/target; export CARGO_NET_OFFLINE=true; touch src/lib.rs; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets && TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test pipeline_seed_volume -- --ignored --test-threads=1`
+- 回归命令 scoped 说明：`-p stock_a_spider`（绝不用 `--all`/`--workspace`）；含 build.lock / df≥15Gi / 共享 `CARGO_TARGET_DIR` / 指纹污染缓解 `touch src/lib.rs`；`lane_merge` 在合并后、提交前原样运行（下方 code block 为可读副本，与上方单行逐字符相同）。
 
 ```sh
 LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_TARGET_DIR=/Users/jasxu/Documents/trade_system/target; export CARGO_NET_OFFLINE=true; touch src/lib.rs; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets && TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test pipeline_seed_volume -- --ignored --test-threads=1
