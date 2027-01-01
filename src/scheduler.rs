@@ -134,6 +134,18 @@ pub fn next_trading_start(
     }
 }
 
+/// 非交易时段待机的单段最长休眠：分段回到主循环顶部，以重查配置/重算下一步动作。
+pub const IDLE_WAIT_SEGMENT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 本次待机应休眠的时长：距下一交易起点不超过一段时睡剩余时间；
+/// 已到期/时钟回拨（`next <= now`）回退一段，避免忙等。
+pub fn idle_wait_duration(next: NaiveDateTime, now: NaiveDateTime) -> std::time::Duration {
+    match (next - now).to_std() {
+        Ok(wait) if !wait.is_zero() => wait.min(IDLE_WAIT_SEGMENT),
+        _ => IDLE_WAIT_SEGMENT,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

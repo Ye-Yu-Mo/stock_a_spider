@@ -1,6 +1,6 @@
 //! `stock_a_spider` 二进制入口：配置 → DB → 三源 failover → 聚合 → 统一帧 SHM + PG 单写 → 主循环。
 
-use chrono::{FixedOffset, NaiveDate, TimeZone};
+use chrono::{FixedOffset, NaiveDate, NaiveDateTime, TimeZone};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -9,7 +9,9 @@ use stock_a_spider::db::Db;
 use stock_a_spider::metrics::{CycleMetrics, TimeoutMetrics};
 use stock_a_spider::pipeline::{CloseStep, Pipeline, TimeoutReport, run_close_step};
 use stock_a_spider::publisher::Publisher;
-use stock_a_spider::scheduler::{LoopAction, TradingSession, cn_now};
+use stock_a_spider::scheduler::{
+    IDLE_WAIT_SEGMENT, LoopAction, TradingSession, cn_now, idle_wait_duration,
+};
 use stock_a_spider::source::{EastmoneySource, FallbackChain, SinaSource, TencentSource};
 
 fn day_start_epoch_ms(day: NaiveDate) -> i64 {
@@ -115,6 +117,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stale_streak: u32 = 0;
     let mut stale_warned = false;
     let mut last_config_mtime = config_mtime(&config_path);
+    // 待机日志降噪：同一 next 只记一次 info。
+    let mut idle_logged_next: Option<NaiveDateTime> = None;
 
     loop {
         // D25 热更新：按 mtime 重读配置；解析/校验失败保留旧值 + warn。
@@ -286,14 +290,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             LoopAction::WaitUntil(next) => {
-                let wait = (next - now)
-                    .to_std()
-                    .unwrap_or_else(|_| Duration::from_secs(30));
-                tracing::info!(
-                    next_trading_start = %next,
-                    wait_secs = wait.as_secs(),
-                    "非交易时段，待机"
-                );
+                let wait = idle_wait_duration(next, now);
+                if idle_logged_next != Some(next) {
+                    tracing::info!(
+                        next_trading_start = %next,
+                        wait_secs = (next - now).to_std().unwrap_or_default().as_secs(),
+                        segment_secs = IDLE_WAIT_SEGMENT.as_secs(),
+                        "非交易时段，待机"
+                    );
+                    idle_logged_next = Some(next);
+                }
                 tokio::time::sleep(wait).await;
             }
         }

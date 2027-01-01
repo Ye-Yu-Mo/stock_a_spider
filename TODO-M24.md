@@ -1,5 +1,6 @@
 ---
-status: planned
+sha: 4740058642713d83deec1576d3e085eb329ac768
+status: accepted
 tdd: true
 phase: P3
 ---
@@ -111,11 +112,11 @@ phase: P3
 
 ## 3. 验收标准
 
-- [ ] `tests/publisher_finalized_prune.rs` 通过：窗口内（当前日 + D-1）finalized 去重不变；D-3 旧 key 被裁剪（触发 prune 后重发 `written==true`）；当前日/前一日 key 保留。
-- [ ] `tests/pipeline_seed_volume.rs`（PG `--ignored`）通过：前日停牌 volume=0 → 今日首样本 tick volume=0.0；同日重启 prev volume=100 → tick volume=400.0 且 serial 续接 ==2。
-- [ ] `tests/idle_wait_config.rs` 通过：`IDLE_WAIT_SEGMENT == 30s` 有界，`idle_wait_duration` 周末长等待返回 30s、时钟回拨/过期回退 30s；模拟待机循环每段 ≤30s、段内 reload 生效（`poll_interval_secs==7`/holiday 跳过周一）、非一次睡 3 天、步数有界。
-- [ ] 回归命令（§4）exit 0：`cargo fmt -p stock_a_spider -- --check` + `cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings` + `cargo test -p stock_a_spider --locked --all-targets` + PG `pipeline_seed_volume`；既有测试全绿。
-- [ ] 仅影响文件改动（`git diff --stat` 核对）；未改 `src/kline.rs`/`db.rs`/`config.rs`/`Cargo.*`/配置/迁移/其它仓；未修 P2 #8/#10/#12/#13/#14；未改冻结 handoff 与既有 evidence 行；编辑来源合规（§6.15，Edit/apply_patch）；不 push。
+- [x] `tests/publisher_finalized_prune.rs` 通过：窗口内（当前日 + D-1）finalized 去重不变；D-3 旧 key 被裁剪（触发 prune 后重发 `written==true`）；当前日/前一日 key 保留。
+- [x] `tests/pipeline_seed_volume.rs`（PG `--ignored`）通过：前日停牌 volume=0 → 今日首样本 tick volume=0.0；同日重启 prev volume=100 → tick volume=400.0 且 serial 续接 ==2。
+- [x] `tests/idle_wait_config.rs` 通过：`IDLE_WAIT_SEGMENT == 30s` 有界，`idle_wait_duration` 周末长等待返回 30s、时钟回拨/过期回退 30s；模拟待机循环每段 ≤30s、段内 reload 生效（`poll_interval_secs==7`/holiday 跳过周一）、非一次睡 3 天、步数有界。
+- [x] 回归命令（§4）exit 0：`cargo fmt -p stock_a_spider -- --check` + `cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings` + `cargo test -p stock_a_spider --locked --all-targets` + PG `pipeline_seed_volume`；既有测试全绿。
+- [x] 仅影响文件改动（`git diff --stat` 核对）；未改 `src/kline.rs`/`db.rs`/`config.rs`/`Cargo.*`/配置/迁移/其它仓；未修 P2 #8/#10/#12/#13/#14；未改冻结 handoff 与既有 evidence 行；编辑来源合规（§6.15，Edit/apply_patch）；不 push。
 
 ## 4. 测试计划
 
@@ -160,3 +161,8 @@ evidence_run(repo="stock_a_spider", milestone="M24", command="<§4 回归命令>
 ## 验收记录
 
 （待验收后由 workflow 写入）
+
+- 2027-01-01T05:17:05.668Z **通过** by plan — head 47400586 (dirty)
+  - 依据: LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; got=0; for i in $(seq 1 100); do if mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ -f "$LOCK/pid" ]; then pid=$(cat "$LOCK/pid" 2>/dev/null || true); if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; continue; fi; fi; sleep 5; done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT; exit 97; }; echo $$ > "$LOCK/pid"; trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo "df below 15Gi: $avail_kb KiB"; exit 96; }; export CARGO_TARGET_DIR=/Users/jasxu/Documents/trade_system/target; export CARGO_NET_OFFLINE=true; touch src/lib.rs; cargo fmt -p stock_a_spider -- --check && cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings && cargo test -p stock_a_spider --locked --all-targets && TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test pipeline_seed_volume -- --ignored --test-threads=1 (exit 0)
+  - 说明: plan 验收通过（Linus 品味评分 🟢 好品味）。三契约最小实现、无 pub 签名改动/无新依赖/无特例堆叠：① publisher.rs 私有 prune_finalized 在 finalized==true 时于 contains 去重前按 ts_recv_ms 裁剪（保留 cn_day_start(now)-DAY_MS 起的当前 + 前 1 CN 日），窗口内去重不变、finalized==false 路径未改；② pipeline.rs seed_at 用既有 quote_day_matches 单点守卫，仅同 CN 自然日才 volumes.restore（跨日/缺失跳过 → 今日首样本 delta=0），serial/klines 不动；③ scheduler.rs 纯函数 IDLE_WAIT_SEGMENT=30s + idle_wait_duration（含 next<=now 回退 30s 守卫，与验收 A3 一致；TODO §0 字面措辞收口时同步），main.rs WaitUntil 只睡一段回 loop 顶部自然重查 config mtime/重算 next_action，日志同 next 只记一次。致命问题：无。改进方向：收口时在 TODO 注明「不支持 D-3 及更早 finalized 重放去重」并同步契约 3 措辞与 phase 笔误（P3→P2）。证据：red E1–E3 exit=101 → green E4–E6 exit=0 → verify E7 非 PG 5 passed / E8 PG 2 passed / E9 完整 scoped 回归链 exit=0（fmt+clippy -D warnings+all-targets+PG）；冻结 sha idle f74df0c7 / pipeline 1a67bf8d / publisher 84e06400 跑前跑后一致；scope 仅 TODO-M24 + src/{publisher,pipeline,scheduler,main}.rs（+3 新测试/evidence/handoff）；不 push/不部署/不 ssh。
+
