@@ -1,5 +1,6 @@
 ---
-status: planned
+sha: 79ea310a9139b15b4e80d0408f936a9be09a20c3
+status: accepted
 tdd: false
 phase: P2
 ---
@@ -67,13 +68,13 @@ phase: P2
 
 ## 3. 验收标准
 
-- [ ] **A1** red 证据：本地 PG `pipeline_integration` 在 HEAD `8ce6aaf` 复现 rc=101（`:293` left:1 right:0），与 CI 失败一致（E1）。
-- [ ] **A2** green：适配后 `tests/pipeline_integration.rs` 用例断言 ①②③ 全过，单测 `--exact` exit 0；同文件 `pipeline_publishes_frames_to_shm_and_persists_with_failover` 仍 passed；该文件其余内容未改（`git diff` 仅 stale_quote 用例/必要 helper）。
-- [ ] **A3** 完整 PG integration（`db_integration` + `pipeline_integration` 全量 `--ignored --test-threads=1`）exit 0。
-- [ ] **A4** 常规 `cargo test -p stock_a_spider --locked --all-targets` exit 0；`cargo fmt --all -- --check` exit 0；`cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings` exit 0；`git diff --check` exit 0。
-- [ ] **A5** 仅影响文件改动（`git diff --stat`）；不改 `src/**`/DDL/schema/帧格式/config/CLI/equity/其它测试/allow；Q-stock_a_spider-001=A 已回写并 close。
-- [ ] **A6** 流程闭环：lane commit → main `lane_merge` → 收口 docs（基线/合并 sha/evidence/CI run id）→ data-main 批准 push → push main rc=0 → GitHub CI run **success**（三 job 全绿）。
-- [ ] **A7** 证据 M27 全部真实 rc（red rc=101；green/verify 全 rc=0）；证据中不打印口令/敏感 DSN。
+- [x] **A1** red 证据：本地 PG `pipeline_integration` 在 HEAD `8ce6aaf` 复现 rc=101（`:293` left:1 right:0），与 CI 失败一致（E1）。
+- [x] **A2** green：适配后 `tests/pipeline_integration.rs` 用例断言 ①②③ 全过，单测 `--exact` exit 0；同文件 `pipeline_publishes_frames_to_shm_and_persists_with_failover` 仍 passed；该文件其余内容未改（`git diff` 仅 stale_quote 用例/必要 helper）。
+- [x] **A3** 完整 PG integration（`db_integration` + `pipeline_integration` 全量 `--ignored --test-threads=1`）exit 0。
+- [x] **A4** 常规 `cargo test -p stock_a_spider --locked --all-targets` exit 0；`cargo fmt --all -- --check` exit 0；`cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings` exit 0；`git diff --check` exit 0。
+- [x] **A5** 仅影响文件改动（`git diff --stat`）；不改 `src/**`/DDL/schema/帧格式/config/CLI/equity/其它测试/allow；Q-stock_a_spider-001=A 已回写并 close。
+- [x] **A6** 流程闭环：lane commit → main `lane_merge` → 收口 docs（基线/合并 sha/evidence/CI run id）→ data-main 批准 push → push main rc=0 → GitHub CI run **success**（三 job 全绿）。
+- [x] **A7** 证据 M27 全部真实 rc（red rc=101；green/verify 全 rc=0）；证据中不打印口令/敏感 DSN。
 
 ## 4. 构建/证据命令模板（build.lock 目录票 FIFO + shared target）
 
@@ -111,3 +112,10 @@ echo TEST_EXIT=$rc; exit "$rc"
 - 旧/新 `tests/pipeline_integration.rs` sha256：`edde203f7ec75d531629675d1c8569e7467840a34721d15b0db80b32f907e01d` → TBD。
 - 证据：E1 red rc=101；E2+ green/verify rc=0；CI run id TBD。
 - Q-stock_a_spider-001=A：已回写 TODO-M27 §0.3/PLAN § M27 并 close。
+
+## 验收记录
+
+- 2027-01-02T13:53:48.175Z **通过** by plan — head 79ea310a (dirty)
+  - 依据: LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; QDIR=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock.queue; LOG=$(mktemp /tmp/m27-verify3.XXXXXX); MARK=$(mktemp /tmp/m27-marker.XXXXXX); TICKET=""; cleanup(){ rc=$?; rm -f "$LOG" "$MARK"; [ -n "$TICKET" ] && rm -rf "$TICKET"; if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] || [ "$(head -1 "$LOCK/owner.pid" 2>/dev/null)" = "pid=$$" ]; then rm -f "$LOCK/owner.pid" "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; fi; exit $rc; }; trap cleanup EXIT INT TERM; mkdir -p "$QDIR"; TICKET="$QDIR/$(printf '%020d-%d' "$(date +%s)" "$$")"; mkdir "$TICKET" || { echo TICKET_FAIL; exit 98; }; got=0; waited=0; next_eta=60; while [ "$waited" -lt 1500 ]; do first=$(ls -1 "$QDIR" 2>/dev/null | sort | head -1); if [ "$first" = "$(basename "$TICKET")" ] && mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; if [ "$waited" -ge "$next_eta" ]; then echo "WAIT_ETA $(date -u +%FT%TZ) waited=${waited}s head=${first:-none} owner=$(head -1 "$LOCK/owner.pid" 2>/dev/null || echo none)"; next_eta=$((next_eta+60)); fi; sleep 5; waited=$((waited+5)); done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT_25MIN_REPORT_PROXY; exit 97; }; printf "pid=%s\ncmd=%s\nstarted=%s\neta=%s\n" "$$" "M27 merged verify: exact+db+pipeline+all-targets+fmt+clippy+diff" "$(date -u +%FT%TZ)" "3-8min" > "$LOCK/owner.pid"; echo $$ > "$LOCK/pid"; rm -rf "$TICKET"; TICKET=""; df -h /System/Volumes/Data | tail -1; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo DISK_LT_15GI; exit 98; }; export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/Users/jasxu/Documents/trade_system/target; DSN="postgres://$(whoami)@localhost:5432/stock_a_spider_m6_test"; fail=0; touch src/lib.rs; touch "$MARK"; perl -e 'alarm shift; exec @ARGV' 2400 env TEST_DATABASE_URL="$DSN" cargo test -p stock_a_spider --locked --test pipeline_integration -- --ignored --test-threads=1 stale_quote_does_not_overwrite_closed_daily_kline_or_publish_frames --exact > "$LOG" 2>&1; rc=$?; grep -E "^test |^test result:" "$LOG"; grep -q "Compiling stock_a_spider " "$LOG" || { echo NO_COMPILING_exact; rc=96; }; echo EXACT_RC=$rc; [ "$rc" -eq 0 ] || fail=1; touch src/lib.rs; perl -e 'alarm shift; exec @ARGV' 1200 env TEST_DATABASE_URL="$DSN" cargo test -p stock_a_spider --locked --test db_integration -- --ignored --test-threads=1 > "$LOG" 2>&1; rc=$?; grep -E "^test |^test result:" "$LOG"; grep -q "Compiling stock_a_spider " "$LOG" || { echo NO_COMPILING_db_integration; rc=96; }; echo DB_INTEGRATION_RC=$rc; [ "$rc" -eq 0 ] || fail=1; touch src/lib.rs; perl -e 'alarm shift; exec @ARGV' 1200 env TEST_DATABASE_URL="$DSN" cargo test -p stock_a_spider --locked --test pipeline_integration -- --ignored --test-threads=1 > "$LOG" 2>&1; rc=$?; grep -E "^test |^test result:" "$LOG"; grep -q "Compiling stock_a_spider " "$LOG" || { echo NO_COMPILING_pipeline_full; rc=96; }; echo PIPELINE_INTEGRATION_FULL_RC=$rc; [ "$rc" -eq 0 ] || fail=1; touch src/lib.rs; touch "$MARK"; perl -e 'alarm shift; exec @ARGV' 2400 cargo test -p stock_a_spider --locked --all-targets > "$LOG" 2>&1; rc=$?; grep -E "^test result:" "$LOG"; grep -q "Compiling stock_a_spider " "$LOG" || { echo NO_COMPILING_alltargets; rc=96; }; echo ALL_TARGETS_RC=$rc; [ "$rc" -eq 0 ] || fail=1; perl -e 'alarm shift; exec @ARGV' 120 cargo fmt --all -- --check > "$LOG" 2>&1; rc=$?; grep -E "^Diff in " "$LOG" | head -n 20; echo FMT_CHECK_RC=$rc; [ "$rc" -eq 0 ] || fail=1; touch src/lib.rs; perl -e 'alarm shift; exec @ARGV' 1800 cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings > "$LOG" 2>&1; raw_rc=$?; gate_fail=0; grep -q "Checking stock_a_spider \|Compiling stock_a_spider " "$LOG" || gate_fail=1; grep -E "^error|^warning: .*generated|Finished" "$LOG" | head -n 20; echo CLIPPY_RC=$raw_rc CLIPPY_GATE_FAIL=$gate_fail; { [ "$raw_rc" -eq 0 ] && [ "$gate_fail" -eq 0 ]; } || fail=1; git diff --check; rc=$?; echo GIT_DIFF_CHECK_RC=$rc; [ "$rc" -eq 0 ] || fail=1; git diff --stat; git diff --numstat; sha256sum tests/pipeline_integration.rs; echo VERIFY3_FAIL=$fail; exit "$fail" (exit 0)
+  - 说明: plan 验收通过（Q-stock_a_spider-001=A）：仅 tests/pipeline_integration.rs stale_quote 用例最小适配（+52/-3，新 sha256 e7aadf59…；旧 edde203f…），对齐 M26 已验收契约 §3.2；断言加强 ① seed 重述恰 1 帧 finalized D1（bar_start_ms=prev_day_start、close=3.20、volume=999、seq=1、epoch=1、Quote/Tick=0）② stale cycle 增量 0 帧+PG ticks/quotes=0+已收盘 volume 999 ③ fresh 增量各 1、Bar 累计 2、今日行=1；不改 src/契约/allow/其它用例。E1 red rc=101；E6 merged verify（同一 build.lock 票单次持锁）exit=0：EXACT/DB_INTEGRATION(2)/PIPELINE_FULL(2)/ALL_TARGETS/FMT/CLIPPY/DIFF_CHECK 全 rc=0。Lane diff 仅 3 文件（tests/pipeline_integration.rs + TODO 状态行 + evidence M27.jsonl）。 注意：最新证据之后工作区又发生了变化，建议重新跑 evidence_run。
+

@@ -280,17 +280,55 @@ async fn stale_quote_does_not_overwrite_closed_daily_kline_or_publish_frames() {
     let mut pipeline = Pipeline::new(chain, db.clone(), config, publisher).expect("pipeline");
     pipeline.seed_at(now).await.expect("seed pipeline");
 
+    // M26 §3.2：跨日重启无 current 行时，前一日最新 D1 补发 1 帧 finalized=true 重述。
+    assert_eq!(write_count(&root, Kind::Bar), 1);
+    assert_eq!(write_count(&root, Kind::Quote), 0);
+    assert_eq!(write_count(&root, Kind::Tick), 0);
+    let bars = ShmReader::open(&root, Kind::Bar).expect("open bar ring");
+    let bar_header = bars.header().expect("read bar header");
+    assert_eq!(bar_header.epoch, 1, "新 ring 首帧 epoch 应为 1");
+    let seed_frames = bars.retained_frames().expect("seed bar frames");
+    assert_eq!(seed_frames.len(), 1, "seed 仅补发 1 帧上一归期 D1");
+    let seed_frame = &seed_frames[0];
+    assert_eq!(seed_frame.header.seq, 1, "seed 重述帧为新 ring 首帧");
+    let seed_bar = frame::Bar::decode(seed_frame.payload.as_slice()).expect("decode seed bar");
+    assert!(seed_bar.finalized, "seed 重述帧必须 finalized=true");
+    assert_eq!(seed_bar.bar_start_ms, prev_day_start);
+    assert_eq!(seed_bar.period, Period::D1 as i32 as u32);
+    assert_eq!(seed_bar.close_e8, 320_000_000);
+    assert_eq!(seed_bar.volume, 999);
+    assert_eq!(seed_bar.total_amount_e8, 99_900_000_000);
+    assert_eq!(seed_bar.symbol, "SSE:560010");
+
+    let before_bar_write_count = write_count(&root, Kind::Bar);
+    let before_bar_frames = bars.retained_frames().expect("bar frames before stale");
+    let before_bar_seqs: Vec<u64> = before_bar_frames
+        .iter()
+        .map(|frame| frame.header.seq)
+        .collect();
+
     let stale = pipeline.run_cycle(now).await.expect("stale cycle");
     assert_eq!(stale.stale, 1);
     assert_eq!(stale.quotes, 0);
+    assert_eq!(stale.ticks, 0);
     assert_eq!(stale.frames_quote, 0);
     assert_eq!(stale.frames_tick, 0);
     assert_eq!(stale.frames_bar, 0);
 
-    // 陈旧行情既不发帧也不写 PG。
+    // 陈旧行情既不发帧也不写 PG；seed 重述帧保持唯一（增量 0）。
     assert_eq!(write_count(&root, Kind::Quote), 0);
     assert_eq!(write_count(&root, Kind::Tick), 0);
-    assert_eq!(write_count(&root, Kind::Bar), 0);
+    assert_eq!(write_count(&root, Kind::Bar), before_bar_write_count);
+    assert_eq!(write_count(&root, Kind::Bar), 1);
+    let after_bar_frames = bars.retained_frames().expect("bar frames after stale");
+    let after_bar_seqs: Vec<u64> = after_bar_frames
+        .iter()
+        .map(|frame| frame.header.seq)
+        .collect();
+    assert_eq!(
+        after_bar_seqs, before_bar_seqs,
+        "stale cycle 后 Bar ring 不应新增帧"
+    );
 
     let ticks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ticks")
         .fetch_one(db.pool())
@@ -317,7 +355,11 @@ async fn stale_quote_does_not_overwrite_closed_daily_kline_or_publish_frames() {
     assert_eq!(fresh.frames_bar, 1);
     assert_eq!(write_count(&root, Kind::Quote), 1);
     assert_eq!(write_count(&root, Kind::Tick), 1);
-    assert_eq!(write_count(&root, Kind::Bar), 1);
+    assert_eq!(
+        write_count(&root, Kind::Bar),
+        2,
+        "seed 重述 1 + 当日 active 1"
+    );
 
     let ticks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ticks")
         .fetch_one(db.pool())
@@ -335,6 +377,13 @@ async fn stale_quote_does_not_overwrite_closed_daily_kline_or_publish_frames() {
         .await
         .unwrap();
     assert_eq!(today_rows, 1, "当日行情应正常生成当日日线");
+
+    let closed_volume: f64 = sqlx::query_scalar("SELECT volume FROM klines WHERE ts = $1")
+        .bind(prev_day_start)
+        .fetch_one(db.pool())
+        .await
+        .expect("closed daily kline still present");
+    assert_eq!(closed_volume, 999.0, "fresh 周期后已收盘日线仍不得被覆盖");
 
     drop(pipeline);
     test_db.cleanup().await;
