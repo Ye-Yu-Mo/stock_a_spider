@@ -131,6 +131,17 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
   边界/finalize 后发 `finalized=true` 的最终帧（同 `bar_start_ms` 覆盖语义，消费者按 seq 取最新/覆写）。
   **quant-core 确认：`finalized=true` 后 producer 不得再发同 bar 帧**；producer 需记录已 finalized 的
   `(symbol, period, bar_start_ms)` 集合（内存/seed）以避免 close/restart 后重发。
+- **启动补 finalize 边界（M26，2027-01-02；`f3df3024`）**：PG `klines` 无 finalized 标记列（不改 DDL），
+  重启跨分钟/跨日边界后旧 bar 若只留 `finalized=false`，由启动 `seed_at(now)` 恢复——对每个 `(symbol, period)`
+  取 `latest_kline` 最新一行：`ts == bar_start_for(period, now)` 为 current（seed 聚合器，现行为）；
+  `ts < bar_start_for(period, now)` 为 stale（上一归期未收口 bar，只读 PG 行值，**不写 PG、不 seed 聚合器**）；
+  仅当该 `(symbol, period)` **无 current 行被 seed** 时（rollover guard：PG 当前窗口行存在 ⇒ 上一归期 bar 已在 rollover 收口）
+  补发 1 帧 `finalized=true`（`bar_start_ms` = PG 行 `ts`，`ts_recv_ms = now`，帧格式/schema=1 不变）。
+  **幂等边界**：① 同一进程/同一 epoch：复用 publisher 已 finalized 集合去重，严格不重发同 bar `finalized=true`；
+  ② 跨 epoch（重启）：每次启动每 `(symbol, period)` 至多 1 帧重述（旧 epoch 帧已随 M16 epoch 递增清环；
+  消费者按 `bar_start_ms` 覆盖语义得一致终值；不放大、不重放更深历史）；③ 多日缺失只补最新一行，不为缺失日造行/造帧。
+  即「`finalized=true` 后不得再发同 bar 帧」按**进程/epoch 内**严格成立；跨进程重启在无 current 行 guard 时允许 1 次同值重述
+  （不改 schema 下的最小代价；若未来需严格跨重启去重，另立 M 讨论持久化 finalized 水位）。
 - 频率估算（169 标的、1s）：quote 169 帧/s、tick 169 帧/s、bar 约 169×3=507 帧/s（进行中更新）；
   ~1000 帧/s × ~100–250B ≈ 100–250 KB/s；SHM ring 默认 4096 槽（每 kind）约留 8–24s 窗口，可配置。
 - 如果 quant-core 更希望复用现有 kind=3 `bar1m` 的 Kline payload（字段 1–8）而不是新 kind=8，

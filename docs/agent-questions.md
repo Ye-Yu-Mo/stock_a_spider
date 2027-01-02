@@ -74,3 +74,17 @@
   1A) 冻结测试只允许 rustfmt 折行（不改变任何断言/测试逻辑）：由 test 角色在 M17 lane 内跑 `cargo fmt --all`（仅 tests/kline_finalize.rs 3 处折行变化），随后 plan 在重新派 todo green 时用 handoff_note 重新接受 handoff 基线（accept drift，记入 handoff accepted），todo 不碰测试文件。
   2A) 授权在 M17 lane 内顺手修 `src/frame.rs:496,564` 2 行等价 clippy lint（`b'0' | b'1' | b'2' | b'3'` → `b'0..=b'3'`；语义/帧格式不变；与 M16 lane 的同一改动一致，合并无冲突）。plan 已更新 canonical TODO-M17 影响文件（加 `src/frame.rs`）并用 lane_sync 同步进 lane；lane_sync 会把 lane TODO-M17 frontmatter 重置为 planned → 请先 `milestone_claim` 恢复 implementing，再改 frame.rs 2 行，重跑**原样**回归命令（不许加 `-A` 等豁免）并 evidence_run，然后 `milestone_complete(M17)`，应用结论并 close(Q-stock_a_spider-M17-001)，报 plan。
 - resolution: Q-M17-001 = 1A + 2A：test 侧 rustfmt 折行冻结测试（plan 用 handoff_note 重接受基线）；M17 影响文件加 src/frame.rs（2 行等价 lint），todo 重跑原样回归命令；TODO-M17 已更新并 lane_sync。
+
+## Q-stock_a_spider-M26-001 [closed] to: PLAN
+- from: todo
+- lane: M26
+- date: 2027-01-02
+- blocking: yes
+- context: M26 TDD green 实现已完成，两新测试全绿（valid_price_helper 4 passed；startup_finalize_recovery PG --ignored 7 passed），既有 --all-targets 全绿（evidence E10/E11），cargo fmt --check 通过。但 §4 回归命令的 `cargo clippy -p stock_a_spider --locked --all-targets -- -D warnings` exit 92 失败：冻结测试文件 tests/startup_finalize_recovery.rs:104 `fn kline(period, ts, open, high, low, close, volume, amount)` 有 8 个参数 → `error: this function has too many arguments (8/7)`（clippy::too_many_arguments，-D warnings 视为错误）。该文件冻结 sha256 aa5df8668e408ae963c22c1fc4b6b7972fd294a1539aca13299191a096911c2a，todo 不得修改；Cargo.toml 也不在影响文件清单内。红阶段 verify 命令只跑了 cargo test（未跑 clippy）所以当时未暴露。需要 plan 决策如何解除。
+- options:
+  - A: A（推荐）：授权 test 给冻结测试 tests/startup_finalize_recovery.rs 的 `fn kline` 加 `#[allow(clippy::too_many_arguments)]`（或文件级 allow），重新冻结 handoff sha256，todo 随后原样重跑 §4 回归命令
+  - B: plan 修改 §4 clippy 命令以豁免该 lint（如加 -A clippy::too_many_arguments），但偏离已钉死的回归命令且影响全局
+  - C: 授权 todo 改 Cargo.toml `[lints.clippy]` 全局 allow（超出影响文件清单，不推荐）
+- recommendation: A
+- answer: A：授权给冻结测试 tests/startup_finalize_recovery.rs 加文件级 allow(clippy::too_many_arguments)（并入现有 #![allow(clippy::field_reassign_with_default)] 行，参照 tests/config_reload.rs 先例），不改断言/不改 Cargo.toml/clippy 命令；重新冻结 handoff sha256 后 todo 原样重跑 §4 回归。由 test 角色执行该测试文件修改（todo 不改冻结测试）。
+- resolution: A：test 在 tests/startup_finalize_recovery.rs 追加文件级 allow(clippy::too_many_arguments)（并入既有 #![allow(...)] 行，参照 tests/config_reload.rs 先例，不改断言/不改 Cargo.toml/clippy 命令）；plan 以 handoff_note 接受 drift 并重冻结 handoff sha256；todo 原样重跑 §4 回归（clippy -D warnings）。P12 2027-01-02 代 todo 关闭；对应 commit ap-myefgph9-08f050 与 docs ap-myef4z1k-66da30 已批。
