@@ -1,11 +1,12 @@
 //! `stock_a_spider` 二进制入口：配置 → DB → 三源 failover → 聚合 → 统一帧 SHM + PG 单写 → 主循环。
 
-use chrono::{FixedOffset, NaiveDate, NaiveDateTime, TimeZone};
+use chrono::{NaiveDate, NaiveDateTime};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use stock_a_spider::config::Config;
 use stock_a_spider::db::Db;
+use stock_a_spider::kline::cn_day_start_for_date;
 use stock_a_spider::metrics::{CycleMetrics, TimeoutMetrics};
 use stock_a_spider::pipeline::{CloseStep, Pipeline, TimeoutReport, run_close_step};
 use stock_a_spider::publisher::Publisher;
@@ -15,12 +16,7 @@ use stock_a_spider::scheduler::{
 use stock_a_spider::source::{EastmoneySource, FallbackChain, SinaSource, TencentSource};
 
 fn day_start_epoch_ms(day: NaiveDate) -> i64 {
-    let tz = FixedOffset::east_opt(8 * 3600).expect("+08:00 offset valid");
-    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight is valid");
-    tz.from_local_datetime(&midnight)
-        .single()
-        .expect("midnight maps to exactly one timestamp")
-        .timestamp_millis()
+    cn_day_start_for_date(day)
 }
 
 fn config_mtime(path: &str) -> Option<SystemTime> {

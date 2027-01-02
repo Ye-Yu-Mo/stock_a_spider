@@ -161,10 +161,7 @@ impl KlineAggregator {
     /// 同一交易日已收盘（调用过 `finalize_all`/`finalize_day`）后的样本不再改动已收 bar。
     pub fn feed(&mut self, symbol: &Symbol, quote: &Quote) -> Vec<Kline> {
         // 无效价（缺失/非有限/≤0）样本整条忽略：不建/不改 bar、不 rollover、不动 closed_days。
-        if !quote
-            .price
-            .is_some_and(|price| price.is_finite() && price > 0.0)
-        {
+        if !valid_price(quote.price) {
             return Vec::new();
         }
         let day = cn_day_start(quote.ts.expect("quote ts present"));
@@ -279,12 +276,22 @@ fn bar_is_due_for_day(day_start: i64, bar: &Bar) -> bool {
     in_day && at_most_one_day
 }
 
+/// 有效价格：`Some(p)` 且 `p` 有限且 `> 0`；缺失/NaN/Inf/≤0 均无效。
+pub fn valid_price(price: Option<f64>) -> bool {
+    price.is_some_and(|p| p.is_finite() && p > 0.0)
+}
+
 /// 东八区某 epoch ms 的当日零点。
-pub(crate) fn cn_day_start(ts: i64) -> i64 {
+pub fn cn_day_start(ts: i64) -> i64 {
     let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");
-    let dt = tz.timestamp_millis_opt(ts).unwrap();
-    let date = dt.naive_local().date();
-    let midnight = date.and_hms_opt(0, 0, 0).expect("midnight valid");
+    let date = tz.timestamp_millis_opt(ts).unwrap().naive_local().date();
+    cn_day_start_for_date(date)
+}
+
+/// 东八区某自然日的零点 epoch ms。
+pub fn cn_day_start_for_date(day: NaiveDate) -> i64 {
+    let tz = FixedOffset::east_opt(CN_TZ_OFFSET_SECS).expect("+08:00 offset valid");
+    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight valid");
     tz.from_local_datetime(&midnight)
         .single()
         .expect("midnight maps to exactly one timestamp")
