@@ -89,7 +89,7 @@
 - answer: A：授权给冻结测试 tests/startup_finalize_recovery.rs 加文件级 allow(clippy::too_many_arguments)（并入现有 #![allow(clippy::field_reassign_with_default)] 行，参照 tests/config_reload.rs 先例），不改断言/不改 Cargo.toml/clippy 命令；重新冻结 handoff sha256 后 todo 原样重跑 §4 回归。由 test 角色执行该测试文件修改（todo 不改冻结测试）。
 - resolution: A：test 在 tests/startup_finalize_recovery.rs 追加文件级 allow(clippy::too_many_arguments)（并入既有 #![allow(...)] 行，参照 tests/config_reload.rs 先例，不改断言/不改 Cargo.toml/clippy 命令）；plan 以 handoff_note 接受 drift 并重冻结 handoff sha256；todo 原样重跑 §4 回归（clippy -D warnings）。P12 2027-01-02 代 todo 关闭；对应 commit ap-myefgph9-08f050 与 docs ap-myef4z1k-66da30 已批。
 
-## Q-stock_a_spider-001 [answered] to: main@data
+## Q-stock_a_spider-001 [closed] to: main@data
 - from: plan
 - date: 2027-01-02
 - blocking: yes（CI red 修复方案裁定：选 A（最小测试适配，保留 M26 契约）还是 B（收紧 src 恢复判据，改 M26 契约/test B）。裁定前不改冻结测试、不改 src。）
@@ -114,4 +114,4 @@
   - C: 其他处理（请说明）
 - recommendation: A：证据显示 M26 行为与已验收契约 §3.2 / M26 test B 一致，stale_quote 的累计 write_count 断言是 M26 前旧期望；最小测试适配并加强断言（seed 重述帧内容 + stale 周期新增 0 帧 + PG 不变）即可恢复 CI 绿，零源码风险、不放松断言、不加 allow、不重开 audit FAIL-2。
 - answer: A（最小测试适配；不改 src/契约/不加 allow；见 Q resolution）
-- resolution: A：接受 M26 已验收契约 docs/a-online-frame-contract.md §3.2「重启 seed 对上一归期 D1 补发 finalized=true 重述帧（每启动至多 1 帧）」；tests/pipeline_integration.rs stale_quote 旧断言为累计 write_count(Kind::Bar)==0 未计入 seed 重述帧——按最小测试适配：① 断言 seed_at 后恰有 1 帧 finalized D1 Bar（bar_start_ms=prev_day_start=2026-08-27、close=3.20、finalized=true、不来自 stale quote）；② stale cycle 新增 0 帧（前后 write_count/bar seq 增量 0）、PG ticks/quotes=0、已收盘 klines row volume 保持 999；③ fresh cycle 新增 Quote/Tick/Bar 各 1 且今日 klines 行=1；总计 Bar=2（seed 1 + fresh 1）。不取 B（排除昨日 D1 会撤回 M26 对 audit FAIL-2 跨日 D1 恢复的修复目标、须改契约与 M26 test B）；修改既有测试须记录旧/新 sha256+diff（TODO-M27/evidence）。
+- resolution: A：已回写 TODO-M27 §0.3/§1/§2/§3/§6 + PLAN § M27/§5/§6/§7（2027-01-02；commit 79ea310a 立项 docs）。最小测试适配 tests/pipeline_integration.rs stale_quote 用例对齐 M26 已验收契约 docs/a-online-frame-contract.md §3.2：① seed 后恰 1 帧 finalized D1 重述（bar_start_ms=prev_day_start 2026-08-27、close=3.20、finalized=true、seq=1/epoch=1、Quote/Tick 帧=0）；② stale cycle 增量 0 帧 + PG ticks/quotes=0 + 已收盘 klines volume 999 不变；③ fresh 后新增 Quote/Tick/Bar 各 1、今日行=1、Bar 累计 2；记录旧/新 sha256+diff；不改 src/**/契约/allow；lane commit → main lane_merge → 收口 → data-main 批准 push → GitHub CI success。
