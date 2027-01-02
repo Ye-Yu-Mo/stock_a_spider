@@ -88,3 +88,30 @@
 - recommendation: A
 - answer: A：授权给冻结测试 tests/startup_finalize_recovery.rs 加文件级 allow(clippy::too_many_arguments)（并入现有 #![allow(clippy::field_reassign_with_default)] 行，参照 tests/config_reload.rs 先例），不改断言/不改 Cargo.toml/clippy 命令；重新冻结 handoff sha256 后 todo 原样重跑 §4 回归。由 test 角色执行该测试文件修改（todo 不改冻结测试）。
 - resolution: A：test 在 tests/startup_finalize_recovery.rs 追加文件级 allow(clippy::too_many_arguments)（并入既有 #![allow(...)] 行，参照 tests/config_reload.rs 先例，不改断言/不改 Cargo.toml/clippy 命令）；plan 以 handoff_note 接受 drift 并重冻结 handoff sha256；todo 原样重跑 §4 回归（clippy -D warnings）。P12 2027-01-02 代 todo 关闭；对应 commit ap-myefgph9-08f050 与 docs ap-myef4z1k-66da30 已批。
+
+## Q-stock_a_spider-001 [answered] to: main@data
+- from: plan
+- date: 2027-01-02
+- blocking: yes（CI red 修复方案裁定：选 A（最小测试适配，保留 M26 契约）还是 B（收紧 src 恢复判据，改 M26 契约/test B）。裁定前不改冻结测试、不改 src。）
+- context: GitHub CI 红（run 53302633153 @20a32d6 / run 53302707047 @8ce6aaf）：PostgreSQL job 的 `cargo test --locked --test pipeline_integration -- --ignored --test-threads=1` 唯一失败用例 `stale_quote_does_not_overwrite_closed_daily_kline_or_publish_frames`，panic at tests/pipeline_integration.rs:293 `assert_eq!(write_count(&root, Kind::Bar), 0)` left:1 right:0（本地 PG stock_a_spider_m6_test 已复现，rc=101 同一行同一值）。
+  
+  根因（读码 + 本地复现 + git 证据）：
+  1) M26（9b41da6 / merge f3df3024）在 `src/db.rs load_seed_klines` 把 PG 每个 (symbol, period) 最新行 `ts < bar_start_for(period, now)` 归为 stale，`src/pipeline.rs seed_at` 在无 current 行时 `publish_bar(finalized=true)` 补发 1 帧（跨 epoch 重述）。
+  2) stale_quote 测试 fixture：`config.periods=["1d"]`；`db.upsert_kline` 预置昨日（2026-08-27）D1 收盘 bar（volume=999）；`now=2026-08-28 09:30`；随后 `seed_at(now)`。M26 把该昨日 D1 视作 stale → seed 立即发 1 帧 finalized=true（write_count Bar=1），而该测试在 M26 前写死「seed+陈旧行情周期合计 Bar 帧=0」（:293）且 fresh 周期后 Bar 帧=1（:341，M26 下会是 2）。测试自身语义「陈旧行情不发帧/不写 PG/不覆盖已收盘日线」仍成立（`stale.frames_quote/tick/bar==0` 断言均过）。
+  3) 与 M26 已验收契约直接冲突：`TODO-M26.md` §0 契约 1 及 `docs/a-online-frame-contract.md` §3.2 注记（M26 收口落文，main 已接受合并）明确：「跨日重启无 current 行时，前一日最新 D1 与最后 M1 各补发 1 帧 finalized=true」「跨 epoch 每启动每 (symbol, period) ≤1 帧同值重述」；M26 冻结测试 `tests/startup_finalize_recovery.rs::b_cross_day_restart_finalizes_previous_day_d1_and_last_m1`（PG 7/7 绿）显式断言同样场景（昨日 D1 + 昨日最后 M1、次日 09:25 seed）补发 2 帧 finalized=true。即：同 DB 状态下，M26 test B 要求昨日 D1 发 finalized 帧，stale_quote 要求 Bar 帧=0，二者逻辑互斥。
+  4) 不存在干净代码判据可区分「已正常 finalize 的昨日 D1」vs「崩溃前未 finalize 的昨日 D1」：PG `klines` 无 finalized 列（M26 明确不改 DDL）；M26 选择「无 current 行时每启动重述 ≤1 帧」并写入 §3.2 契约（消费者按 bar_start_ms 覆盖同值）。若收紧为「只对 intraday / 同日」排除昨日 D1，则 audit FAIL-2 的跨日 D1 缺口重开且 M26 test B 需改契约。
+  5) M26 验收只跑 `--all-targets`（`#[ignore]` 的 pipeline_integration 未跑），故 CI 的 PG job 才暴露该测试期望未随 M26 契约更新。
+  
+  方案：
+  A) 最小测试适配（推荐）：不改 src、不改 M26 契约、不加 allow、不放松断言；仅更新 `tests/pipeline_integration.rs` stale_quote 用例：显式断言 seed 对昨日 D1 重述恰 1 帧 finalized=true（bar_start_ms=prev_day_start、close=3.20、volume=999，且 Quote/Tick 帧=0）；陈旧行情周期后 Bar 帧仍==1（该周期新增 0 帧）、PG 0 写、已收盘 D1 volume 仍 999；fresh 周期后 Bar 帧==2（seed 重述 1 + 当日 active 1）且今日 D1 行生成。原语义全部保留且新增对重述帧内容的强断言。
+  B) 改代码收紧恢复判据（如排除 D1/只同日）：会与刚合并的 M26 契约/§3.2 注记与 test B 冲突，须同步改契约与 test B 并重开 audit FAIL-2 跨日 D1 缺口；改动面与语义风险更大。
+  C) 其他（请说明）。
+  
+  若选 A，M27 立项（tdd 视裁定可设为测试适配；影响文件仅 tests/pipeline_integration.rs + 文档）由 plan 立即执行并跑全量 PG（db_integration + pipeline_integration）+ all-targets + fmt + clippy 验证。
+- options:
+  - A: 最小测试适配 tests/pipeline_integration.rs 对齐 M26 §3.2 契约（保留并加强断言；不改 src/契约/allow）
+  - B: 收紧 src 恢复判据（排除昨日 D1 等），同步改 M26 契约/test B 并重开跨日 D1 缺口
+  - C: 其他处理（请说明）
+- recommendation: A：证据显示 M26 行为与已验收契约 §3.2 / M26 test B 一致，stale_quote 的累计 write_count 断言是 M26 前旧期望；最小测试适配并加强断言（seed 重述帧内容 + stale 周期新增 0 帧 + PG 不变）即可恢复 CI 绿，零源码风险、不放松断言、不加 allow、不重开 audit FAIL-2。
+- answer: A（最小测试适配；不改 src/契约/不加 allow；见 Q resolution）
+- resolution: A：接受 M26 已验收契约 docs/a-online-frame-contract.md §3.2「重启 seed 对上一归期 D1 补发 finalized=true 重述帧（每启动至多 1 帧）」；tests/pipeline_integration.rs stale_quote 旧断言为累计 write_count(Kind::Bar)==0 未计入 seed 重述帧——按最小测试适配：① 断言 seed_at 后恰有 1 帧 finalized D1 Bar（bar_start_ms=prev_day_start=2026-08-27、close=3.20、finalized=true、不来自 stale quote）；② stale cycle 新增 0 帧（前后 write_count/bar seq 增量 0）、PG ticks/quotes=0、已收盘 klines row volume 保持 999；③ fresh cycle 新增 Quote/Tick/Bar 各 1 且今日 klines 行=1；总计 Bar=2（seed 1 + fresh 1）。不取 B（排除昨日 D1 会撤回 M26 对 audit FAIL-2 跨日 D1 恢复的修复目标、须改契约与 M26 test B）；修改既有测试须记录旧/新 sha256+diff（TODO-M27/evidence）。
