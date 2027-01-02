@@ -10,11 +10,11 @@
 use crate::config::{Config, ConfigError};
 use crate::db::{Db, RetentionStats};
 use crate::frame::Kind;
-use crate::kline::{KlineAggregator, cn_day_start};
+use crate::kline::{KlineAggregator, cn_day_start, valid_price};
 use crate::publisher::{PublishResult, Publisher};
 use crate::source::{FallbackChain, QuoteData, SourceError};
 use market_protocol::v1::{Period, Symbol, Tick};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// 管道错误。
@@ -299,12 +299,23 @@ impl Pipeline {
             }
         }
 
-        let klines = self
+        let seed = self
             .db
-            .load_current_klines(&symbols, &self.periods, now)
+            .load_seed_klines(&symbols, &self.periods, now)
             .await?;
-        for (symbol, period, kline) in klines {
+        let mut seeded: HashSet<(Symbol, Period)> = HashSet::with_capacity(seed.current.len());
+        for (symbol, period, kline) in seed.current {
+            seeded.insert((symbol.clone(), period));
             self.aggregator.seed(symbol, period, kline);
+        }
+        // 上一归期 stale bar：仅当该 (symbol, period) 无 current bar 被 seed 时补发一次
+        // `finalized=true`（rollover guard：PG 当前窗口行存在 ⇒ 上一归期已在 rollover 收口）。
+        // 只发 SHM 帧，不写 PG、不 seed 聚合器（值取 PG 行；同 epoch 由 publisher 去重）。
+        for (symbol, period, kline) in seed.stale {
+            if seeded.contains(&(symbol.clone(), period)) {
+                continue;
+            }
+            self.publisher.publish_bar(&symbol, &kline, true, now);
         }
         Ok(())
     }
@@ -403,10 +414,7 @@ impl Pipeline {
             }
             let QuoteData { quote, snapshot } = data;
             let quote_ts = quote.ts.expect("quote ts present");
-            let price_valid = quote
-                .price
-                .is_some_and(|price| price.is_finite() && price > 0.0);
-            if !quote_day_matches(now_ms, quote_ts) || !price_valid {
+            if !quote_day_matches(now_ms, quote_ts) || !valid_price(quote.price) {
                 // 陈旧行情（节假日/源延迟）或无效价（缺失/非有限/≤0）：整条不写帧也不写 PG，
                 // 避免覆盖已收盘日线或污染 active bar / SHM last=0。
                 stats.stale += 1;

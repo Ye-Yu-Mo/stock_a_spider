@@ -1,5 +1,6 @@
 ---
-status: planned
+sha: a6cdd8e7946e43f319d820c6a904ad4e3816ee6f
+status: accepted
 tdd: true
 phase: P2
 ---
@@ -217,14 +218,14 @@ phase: P2
 
 ## 3. 验收标准
 
-- [ ] `tests/startup_finalize_recovery.rs`（PG `--ignored`）通过：A 跨分钟边界重启旧 bar 收到 `finalized=true`（`bar_start_ms`/OHLCV/`bar_close_ms` 正确）；
+- [x] `tests/startup_finalize_recovery.rs`（PG `--ignored`）通过：A 跨分钟边界重启旧 bar 收到 `finalized=true`（`bar_start_ms`/OHLCV/`bar_close_ms` 正确）；
       B 跨日边界重启前一日 D1 与最后 M1 各收到 `finalized=true`；C PG 行不丢/不重复（count/值快照一致）；D SHM 帧幂等
       （同进程仅 1 帧、两次重启每 epoch 各 1 帧、rollover guard 时 0 恢复帧）；E 当前 D1 由 `finalize_day` 封口恰 1 帧无重复。
-- [ ] `tests/valid_price_helper.rs` 通过；`valid_price`/`cn_day_start`/`cn_day_start_for_date` 边界断言全过；
+- [x] `tests/valid_price_helper.rs` 通过；`valid_price`/`cn_day_start`/`cn_day_start_for_date` 边界断言全过；
       `grep -rn 'is_finite() && price > 0.0\|is_finite() && \*v > 0.0' src/` 0 命中。
-- [ ] §4 回归命令 exit 0（fmt + clippy `-D warnings` + `--all-targets` test + PG `startup_finalize_recovery --ignored`）；
+- [x] §4 回归命令 exit 0（fmt + clippy `-D warnings` + `--all-targets` test + PG `startup_finalize_recovery --ignored`）；
       共享 `CARGO_TARGET_DIR` + build.lock 目录票队列 + `touch src/lib.rs` + 断言 `Compiling stock_a_spider` + 产物 mtime 更新 + 无 `cargo clean`。
-- [ ] 仅影响文件改动（`git diff --stat`）；不改 DDL/schema/帧格式/SHM 布局/config 结构/CLI/equity/其它仓；
+- [x] 仅影响文件改动（`git diff --stat`）；不改 DDL/schema/帧格式/SHM 布局/config 结构/CLI/equity/其它仓；
       边界（rollover guard/多日缺失/跨 epoch 重述）与契约 130-133 协调说明齐全；不部署/不 ssh/不 push；编辑来源合规（§6.15，Edit/apply_patch）。
 
 - **测试命令**（非 PG）：`cargo test -p stock_a_spider --locked --test valid_price_helper`
@@ -283,3 +284,10 @@ evidence_run(repo="stock_a_spider", milestone="M26", command="<§4 回归命令>
   `README.md` 顶部块（PLAN v0.25→v0.26、M26）由 main 用 Edit 同步（plan ACL 不可写）。
 - 报 main：approval id、commit SHA、files/diffstat、evidence 真实 rc、Linus【品味评分】🟢/🟡/🔴 + 致命问题 + 改进方向、
   影响核查（延迟/行为变化、既有输出不变及理由）。
+
+## 验收记录
+
+- 2027-01-02T12:58:21.399Z **通过** by plan — head a6cdd8e7 (dirty)
+  - 依据: LOCK=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock; QDIR=/Users/jasxu/Documents/trade_system/.workflow/runtime/tmp/build.lock.queue; LOG=$(mktemp /tmp/m26-verify-sfr.XXXXXX); MARK=$(mktemp /tmp/m26-marker.XXXXXX); TICKET=""; cleanup(){ rc=$?; rm -f "$LOG" "$MARK"; [ -n "$TICKET" ] && rm -rf "$TICKET"; if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] || [ "$(head -1 "$LOCK/owner.pid" 2>/dev/null)" = "pid=$$" ]; then rm -f "$LOCK/owner.pid" "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; fi; exit $rc; }; trap cleanup EXIT INT TERM; mkdir -p "$QDIR"; TICKET="$QDIR/$(printf '%020d-%d' "$(date +%s)" "$$")"; mkdir "$TICKET" || { echo TICKET_FAIL; exit 98; }; got=0; waited=0; while [ "$waited" -lt 300 ]; do first=$(ls -1 "$QDIR" 2>/dev/null | sort | head -1); if [ "$first" = "$(basename "$TICKET")" ] && mkdir "$LOCK" 2>/dev/null; then got=1; break; fi; sleep 5; waited=$((waited+5)); done; [ "$got" = 1 ] || { echo LOCK_TIMEOUT_5MIN_REPORT_PROXY; exit 97; }; printf "pid=%s\ncmd=%s\nstarted=%s\neta=%s\n" "$$" "M26 verify startup_finalize_recovery PG --ignored (touch->test)" "$(date -u +%FT%TZ)" "2-5min" > "$LOCK/owner.pid"; echo $$ > "$LOCK/pid"; rm -rf "$TICKET"; TICKET=""; df -h /System/Volumes/Data | tail -1; avail_kb=$(df -gk /System/Volumes/Data | awk 'NR==2{print $4}'); [ "$avail_kb" -ge 15728640 ] || { echo DISK_LT_15GI; exit 98; }; export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/Users/jasxu/Documents/trade_system/target; touch src/lib.rs; touch "$MARK"; perl -e 'alarm shift; exec @ARGV' 1200 env TEST_DATABASE_URL=postgres://jasxu@localhost:5432/stock_a_spider_m6_test cargo test -p stock_a_spider --locked --test startup_finalize_recovery -- --ignored --test-threads=1 > "$LOG" 2>&1; rc=$?; tail -n 80 "$LOG"; grep -q "Compiling stock_a_spider " "$LOG" || { echo NO_COMPILING_STALE_REDO; exit 96; }; (find "$CARGO_TARGET_DIR/debug/build/stock_a_spider" -path "*/out/libstock_a_spider-*.rlib" -newer "$MARK" -print -quit 2>/dev/null | grep -q . || find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f -name "libstock_a_spider-*" -newer "$MARK" -print -quit 2>/dev/null | grep -q .) || { echo ARTIFACT_MTIME_NOT_UPDATED; exit 95; }; echo TEST_EXIT=$rc; exit "$rc" (exit 0)
+  - 说明: 验收：契约 1（load_seed_klines latest-only current/stale + seed_at 恢复补发 finalized=true + rollover guard；只读 PG、不 seed 聚合器不写 PG）+ 契约 2（valid_price pub / cn_day_start pub / cn_day_start_for_date；feed/pipeline/publisher/main 复用；行为零变化）+ 契约 3 两新测试（A–E，口径 A）全绿。E12 §4 回归 exit 0（末尾 REGRESSION_OK，含 fmt/clippy -D warnings/all-targets/PG --ignored 7 passed）；E13 valid_price_helper 4 passed；E14 PG 7 passed；scope_check PASS（7 文件全在影响清单）；Q-stock_a_spider-M26-001 答 A：test 仅给 tests/startup_finalize_recovery.rs:19 加文件级 allow(clippy::too_many_arguments)（sha aa5df866→830741aa），plan handoff_note 接受 drift 并重冻结 handoff，verify #2 只读复核一致。未改 DDL/schema/帧格式/config/CLI/equity；未 push/部署/ssh。Linus 品味 🟢 8.5/10：最小实现、零破坏兼容（load_current_klines 保留）、诚实边界（跨 epoch 重述写入 docs 待收口）；致命问题 0。 注意：最新证据之后工作区又发生了变化，建议重新跑 evidence_run。
+

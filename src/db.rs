@@ -31,6 +31,13 @@ pub struct RetentionStats {
     pub klines_deleted: u64,
 }
 
+/// 启动 seed 读取结果：当前归期 bar（seed 聚合器）与上一归期 stale bar（补发 finalized）。
+#[derive(Debug, Clone, Default)]
+pub struct SeedKlines {
+    pub current: Vec<(Symbol, Period, Kline)>,
+    pub stale: Vec<(Symbol, Period, Kline)>,
+}
+
 /// 从 `klines` 表读出的一行，保留原始字符串字段便于还原协议类型。
 #[derive(Debug, Clone)]
 pub struct KlineRecord {
@@ -293,18 +300,37 @@ impl Db {
         periods: &[Period],
         now: i64,
     ) -> Result<Vec<(Symbol, Period, Kline)>, sqlx::Error> {
-        let mut out = Vec::new();
+        Ok(self.load_seed_klines(symbols, periods, now).await?.current)
+    }
+
+    /// 启动 seed 查询（只读，每 (symbol, period) 只查一次 `latest_kline`）：
+    /// - `record.ts == bar_start_for(period, now)` → `current`；
+    /// - `record.ts < bar_start_for(period, now)` → `stale`（上一归期未收口 bar）；
+    /// - `record.ts > bar_start_for(period, now)` → 两个列表都不进（时钟回拨/未来行防御）。
+    pub async fn load_seed_klines(
+        &self,
+        symbols: &[Symbol],
+        periods: &[Period],
+        now: i64,
+    ) -> Result<SeedKlines, sqlx::Error> {
+        let mut out = SeedKlines::default();
         for symbol in symbols {
             for period in periods {
                 let Some(record) = self.latest_kline(symbol, *period).await? else {
                     continue;
                 };
                 let expected = crate::kline::bar_start_for(*period, now);
-                if record.ts != expected {
+                let is_current = record.ts == expected;
+                let is_stale = record.ts < expected;
+                if !is_current && !is_stale {
                     continue;
                 }
                 if let Ok(parts) = record.into_parts() {
-                    out.push(parts);
+                    if is_current {
+                        out.current.push(parts);
+                    } else {
+                        out.stale.push(parts);
+                    }
                 }
             }
         }
