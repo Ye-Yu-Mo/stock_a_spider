@@ -142,6 +142,11 @@ A 股 1m/5m/1d 实时聚合 K 线（PG `klines` 的帧化；TW 的 1m 可后续�
   消费者按 `bar_start_ms` 覆盖语义得一致终值；不放大、不重放更深历史）；③ 多日缺失只补最新一行，不为缺失日造行/造帧。
   即「`finalized=true` 后不得再发同 bar 帧」按**进程/epoch 内**严格成立；跨进程重启在无 current 行 guard 时允许 1 次同值重述
   （不改 schema 下的最小代价；若未来需严格跨重启去重，另立 M 讨论持久化 finalized 水位）。
+- **M27 测试对齐（2027-01-02；`1554e91e`；Q-stock_a_spider-001=A）**：本条 §3.2 启动补 finalize 语义**不变**；
+  CI 红修复仅最小适配 `tests/pipeline_integration.rs::stale_quote_does_not_overwrite_closed_daily_kline_or_publish_frames`
+  （旧累计 `write_count(Bar)==0` 未计 seed 重述帧 → 改为断言 seed 后恰 1 帧 finalized D1 重述（`prev_day_start`/`close_e8=320_000_000`/`volume=999`/`seq=1`/`epoch=1`）、
+  stale 周期增量 0 帧且 PG ticks/quotes=0、已收盘 volume 仍 999、fresh 后新增 Quote/Tick/Bar 各 1 且 Bar 累计 2；
+  不改 `src/**`/本契约/allow；M26 test B 不变；详见 `TODO-M27.md`）。
 - 频率估算（169 标的、1s）：quote 169 帧/s、tick 169 帧/s、bar 约 169×3=507 帧/s（进行中更新）；
   ~1000 帧/s × ~100–250B ≈ 100–250 KB/s；SHM ring 默认 4096 槽（每 kind）约留 8–24s 窗口，可配置。
 - 如果 quant-core 更希望复用现有 kind=3 `bar1m` 的 Kline payload（字段 1–8）而不是新 kind=8，
